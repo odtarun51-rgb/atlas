@@ -84,6 +84,7 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
   const flow = useReactFlow<AtlasNode, Edge>();
   const [positioned, setPositioned] = useState<PositionedNode[]>([]);
   const [layoutError, setLayoutError] = useState<string | null>(null);
+  const [layingOut, setLayingOut] = useState(false);
   const [legendOff, setLegendOff] = useState<ReadonlySet<LegendKind>>(new Set());
   const hidden = useMemo(() => new LegendFilter(legendOff).hide(spec), [legendOff, spec]);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -145,10 +146,12 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
   useEffect(() => {
     let cancelled = false;
     setLayoutError(null);
+    setLayingOut(true);
     layouter
       .layout(spec)
       .then((result) => {
         if (cancelled) return;
+        setLayingOut(false);
         positionedRef.current = result;
         setPositioned(result);
         // After a re-layout: a pending reveal wins, then the current selection, else the whole diagram.
@@ -156,7 +159,11 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
         pendingFocus.current = null;
         fitTo(requested.length > 0 ? requested : presentIds(selectedRef.current, result));
       })
-      .catch((error: unknown) => !cancelled && setLayoutError(String(error)));
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setLayingOut(false);
+        setLayoutError(String(error));
+      });
     return () => {
       cancelled = true;
     };
@@ -408,6 +415,7 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
       )}
       {spec.empty && <div className="canvas-empty">{spec.empty}</div>}
       {layoutError && <div className="canvas-empty">Layout failed: {layoutError}</div>}
+      {layingOut && <div className="canvas-busy">Laying out…</div>}
     </div>
   );
 }
