@@ -62,8 +62,11 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Bump on top of the latest master (not this run's commit), so overlapping releases never conflict.
+          git fetch origin master
+          git checkout --force -B release-bump origin/master
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
           git add package.json package-lock.json
           git diff --cached --quiet && exit 0
           git commit -m "chore: release v$VERSION [skip ci]"
-          git pull --rebase origin master
           git push origin HEAD:master

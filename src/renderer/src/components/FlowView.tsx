@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { FlowStep, NarrativeFlow } from "@shared/narrative";
 import { useWorkspace } from "../lib/WorkspaceContext";
 import { deltaColors } from "./Canvas";
+import { Inspector } from "./Inspector";
 
 interface Props {
   flowId: string | null;
@@ -14,6 +15,7 @@ const columnWidth = 210;
 const headerHeight = 74;
 const rowHeight = 58;
 const leftGutter = 56;
+const inspectorWidth = 520;
 
 export function FlowView({ flowId, stepId, onFlowChange, onStepChange }: Props) {
   const { model, highlightIds, reveal } = useWorkspace();
@@ -21,11 +23,19 @@ export function FlowView({ flowId, stepId, onFlowChange, onStepChange }: Props) 
   const flow = flows.find((candidate) => candidate.id === flowId) ?? flows[0];
   const [playing, setPlaying] = useState(false);
   const [playIndex, setPlayIndex] = useState(-1);
+  const [inspectId, setInspectId] = useState<string | null>(null);
 
   useEffect(() => {
     setPlaying(false);
     setPlayIndex(-1);
+    setInspectId(null);
   }, [flow?.id]);
+
+  // A participant backed by one changed file opens that file's diff; otherwise its component details.
+  const inspectParticipant = (componentId: string) => {
+    const changedPaths = model.components.get(componentId)?.paths.filter((path) => model.files.has(path)) ?? [];
+    setInspectId(changedPaths.length === 1 ? changedPaths[0] : componentId);
+  };
 
   useEffect(() => {
     if (!playing || !flow) return;
@@ -82,11 +92,17 @@ export function FlowView({ flowId, stepId, onFlowChange, onStepChange }: Props) 
             animateStepId={playing || playIndex >= 0 ? flow.steps[playIndex]?.id ?? null : null}
             onStep={(id) => {
               setPlaying(false);
+              setInspectId(null);
               onStepChange(id);
             }}
+            onParticipant={inspectParticipant}
           />
         </div>
-        {step && <PayloadPanel flow={flow} step={step} onReveal={reveal} />}
+        {inspectId ? (
+          <Inspector id={inspectId} width={inspectorWidth} onClose={() => setInspectId(null)} />
+        ) : (
+          step && <PayloadPanel flow={flow} step={step} onReveal={reveal} />
+        )}
       </div>
     </div>
   );
@@ -98,12 +114,14 @@ function SequenceDiagram({
   highlight,
   animateStepId,
   onStep,
+  onParticipant,
 }: {
   flow: NarrativeFlow;
   activeStepId: string | null;
   highlight: Set<string>;
   animateStepId: string | null;
   onStep: (id: string) => void;
+  onParticipant: (id: string) => void;
 }) {
   const { model } = useWorkspace();
   const column = useMemo(() => new Map(flow.participants.map((id, index) => [id, index])), [flow]);
@@ -127,14 +145,17 @@ function SequenceDiagram({
         return (
           <g key={id}>
             <line x1={cx} x2={cx} y1={headerHeight - 8} y2={height - 10} className="lifeline" />
-            <rect x={cx - 92} y={8} width={184} height={50} rx={8} className="participant" style={{ stroke: color }} />
-            <text x={cx} y={30} textAnchor="middle" className="participant-label">
-              {truncate(component?.label ?? id, 24)}
-            </text>
-            <text x={cx} y={47} textAnchor="middle" className="participant-kind">
-              {component?.kind ?? ""}
-              {component && component.delta !== "unchanged" ? ` · ${component.delta}` : ""}
-            </text>
+            <g className="participant-box" onClick={() => onParticipant(id)}>
+              <title>Show this file's changes</title>
+              <rect x={cx - 92} y={8} width={184} height={50} rx={8} className="participant" style={{ stroke: color }} />
+              <text x={cx} y={30} textAnchor="middle" className="participant-label">
+                {truncate(component?.label ?? id, 24)}
+              </text>
+              <text x={cx} y={47} textAnchor="middle" className="participant-kind">
+                {component?.kind ?? ""}
+                {component && component.delta !== "unchanged" ? ` · ${component.delta}` : ""}
+              </text>
+            </g>
           </g>
         );
       })}

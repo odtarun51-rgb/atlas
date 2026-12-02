@@ -36,7 +36,7 @@ export const IpcChannels = {
   installAppUpdate: "atlas:install-app-update",
 } as const;
 
-export type ExportKind = "png" | "svg" | "json";
+export type ExportKind = "png" | "svg";
 
 export interface AtlasApi {
   analyze(url: string, force: boolean): Promise<Analysis>;

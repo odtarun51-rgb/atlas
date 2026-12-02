@@ -3,7 +3,8 @@ import type { NarrativeComponent } from "@shared/narrative";
 import type { CallEdge, CodeSymbol } from "@shared/types";
 import { useWorkspace } from "../lib/WorkspaceContext";
 import { isMarkdownPath } from "@shared/paths";
-import { CodeBlock, CodeDiff } from "./CodeDiff";
+import { languageForPath } from "@shared/languages";
+import { CodeBlock, CodeDiff, HunkDiff } from "./CodeDiff";
 import { MarkdownFileView } from "./MarkdownPreview";
 import { Markdown } from "./Markdown";
 
@@ -144,7 +145,7 @@ function SymbolDetails({ symbol }: { symbol: CodeSymbol }) {
         symbol.kind !== "class" && (symbol.head ?? symbol.base) ? (
           <div className="inspector-diff">
             <div className="section-label">Code</div>
-            <CodeBlock code={(symbol.head ?? symbol.base)!.code} startLine={(symbol.head ?? symbol.base)!.startLine} />
+            <CodeBlock code={(symbol.head ?? symbol.base)!.code} startLine={(symbol.head ?? symbol.base)!.startLine} language={languageForPath(symbol.path)} />
           </div>
         ) : null
       ) : (
@@ -154,6 +155,7 @@ function SymbolDetails({ symbol }: { symbol: CodeSymbol }) {
             key={symbol.id}
             before={symbol.base && symbol.delta !== "added" ? { code: symbol.base.code, startLine: symbol.base.startLine } : null}
             after={symbol.head ? { code: symbol.head.code, startLine: symbol.head.startLine } : null}
+            language={languageForPath(symbol.path)}
           />
         </div>
       )}
@@ -230,13 +232,13 @@ function ComponentDetails({ component }: { component: NarrativeComponent }) {
       {component.paths.length > 0 && (
         <>
           <div className="section-label">Paths</div>
-          <ul className="plain-list">
+          <div className="trace-list">
             {component.paths.map((path) => (
-              <li key={path}>
-                <code>{path}</code>
-              </li>
+              <button key={path} className="trace-item" onClick={() => reveal(path)}>
+                <span className="trace-name">{path}</span>
+              </button>
             ))}
-          </ul>
+          </div>
         </>
       )}
       {edges.length > 0 && (
@@ -296,6 +298,12 @@ function FileDetails({ path }: { path: string }) {
           </button>
         )}
       </div>
+      {file && !isMarkdownPath(path) && file.hunks.length > 0 && (
+        <div className="inspector-diff">
+          <div className="section-label">File diff</div>
+          <HunkDiff key={path} hunks={file.hunks} language={file.language} />
+        </div>
+      )}
       {symbols.length > 0 && (
         <div className="trace-list">
           {symbols.map((symbol) => (
@@ -315,24 +323,6 @@ function FileDetails({ path }: { path: string }) {
         <div className="inspector-diff">
           <div className="section-label">Document</div>
           <MarkdownFileView key={path} file={file} />
-        </div>
-      )}
-      {file && !isMarkdownPath(path) && file.hunks.length > 0 && (
-        <div className="inspector-diff">
-          <div className="section-label">File diff</div>
-          <pre className="hunks">
-            {file.hunks.map((hunk, index) => (
-              <div key={index}>
-                <div className="hunk-header">{hunk.header}</div>
-                {hunk.lines.map((line, lineIndex) => (
-                  <div key={lineIndex} className={`hunk-line ${line.kind}`}>
-                    {line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}
-                    {line.text}
-                  </div>
-                ))}
-              </div>
-            ))}
-          </pre>
         </div>
       )}
     </div>
