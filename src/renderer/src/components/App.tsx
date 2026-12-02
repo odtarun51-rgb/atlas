@@ -15,6 +15,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
     void window.atlas.getSettings().then(setSettings);
@@ -70,6 +72,18 @@ export function App() {
     }
   }, []);
 
+  // On success the app quits and relaunches, so only the failure path returns here.
+  const installUpdate = useCallback(async () => {
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    try {
+      await window.atlas.installAppUpdate();
+    } catch (caught) {
+      setUpdateError(caught instanceof Error ? caught.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(caught));
+      setInstallingUpdate(false);
+    }
+  }, []);
+
   const saveSettings = useCallback(async (patch: Parameters<typeof window.atlas.saveSettings>[0]) => {
     setSettings(await window.atlas.saveSettings(patch));
   }, []);
@@ -101,10 +115,16 @@ export function App() {
       )}
       {appUpdate && (
         <div className="update-banner" role="status">
-          <span>Atlas {appUpdate.version} is available.</span>
-          <button className="btn primary small" onClick={() => void window.atlas.openExternal(appUpdate.downloadUrl)}>
-            Download
-          </button>
+          <span>{updateError ? `Couldn't update: ${updateError}` : `Atlas ${appUpdate.version} is available.`}</span>
+          {updateError ? (
+            <button className="btn primary small" onClick={() => void window.atlas.openExternal(appUpdate.downloadUrl)}>
+              Download
+            </button>
+          ) : (
+            <button className="btn primary small" disabled={installingUpdate} onClick={() => void installUpdate()}>
+              {installingUpdate ? "Installing…" : "Install & restart"}
+            </button>
+          )}
           <button className="icon-btn" aria-label="Dismiss" onClick={() => setAppUpdate(null)}>
             ×
           </button>
