@@ -1258,6 +1258,18 @@ button {
   background: rgba(248, 81, 73, 0.4);
   border-radius: 2px;
 }
+.tok {
+  color: var(--shiki-light);
+}
+:root[data-theme="dark"] .tok {
+  color: var(--shiki-dark);
+}
+.diff-hunk-header {
+  background: var(--accent-soft);
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 3px 10px;
+}
 .diff-gap {
   width: 100%;
   border: none;
@@ -1607,6 +1619,12 @@ button {
 .sequence .participant {
   fill: var(--panel-2);
   stroke-width: 1.5;
+}
+.participant-box {
+  cursor: pointer;
+}
+.participant-box:hover .participant {
+  fill: var(--accent-soft);
 }
 .participant-label {
   fill: var(--text);

@@ -454,9 +454,6 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
           <button className="btn ghost small" onClick={() => github.open(analysis.pr.url)}>
             GitHub ↗
           </button>
-          <button className="btn ghost small" onClick={() => void window.atlas.exportFile(`${analysis.pr.repo}-${analysis.pr.number}`, "json", JSON.stringify(analysis, null, 2))}>
-            Export JSON
-          </button>
           <button className="btn ghost small" onClick={onReanalyze} title="Fetch the latest commits and parse again. Claude only runs if the PR's code changed, and then only on what changed.">
             Re-analyze
           </button>
