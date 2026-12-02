@@ -211,3 +211,8 @@ export function prKey(ref: PrRef): string {
 export function repoKey(ref: PrRef): string {
   return `${ref.owner}/${ref.repo}`;
 }
+
+export interface AppUpdate {
+  version: string;
+  downloadUrl: string;
+}

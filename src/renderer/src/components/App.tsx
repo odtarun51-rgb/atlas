@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Analysis, ProgressEvent, Settings } from "@shared/types";
+import type { Analysis, AppUpdate, ProgressEvent, Settings } from "@shared/types";
 import { Home } from "./Home";
 import { SettingsDialog } from "./SettingsDialog";
 import { Workspace } from "./Workspace";
@@ -14,6 +14,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null);
 
   useEffect(() => {
     void window.atlas.getSettings().then(setSettings);
@@ -21,9 +22,12 @@ export function App() {
     const offAnalysis = window.atlas.onAnalysisUpdated((updated) =>
       setAnalysis((current) => (current && current.key === updated.key && current.pr.headSha === updated.pr.headSha ? updated : current)),
     );
+    void window.atlas.getAppUpdate().then((update) => update && setAppUpdate(update));
+    const offAppUpdate = window.atlas.onAppUpdateAvailable(setAppUpdate);
     return () => {
       offProgress();
       offAnalysis();
+      offAppUpdate();
     };
   }, []);
 
@@ -94,6 +98,17 @@ export function App() {
           onOpen={(url) => void open(url)}
           onOpenSettings={() => setSettingsOpen(true)}
         />
+      )}
+      {appUpdate && (
+        <div className="update-banner" role="status">
+          <span>Atlas {appUpdate.version} is available.</span>
+          <button className="btn primary small" onClick={() => void window.atlas.openExternal(appUpdate.downloadUrl)}>
+            Download
+          </button>
+          <button className="icon-btn" aria-label="Dismiss" onClick={() => setAppUpdate(null)}>
+            ×
+          </button>
+        </div>
       )}
       {settingsOpen && <SettingsDialog settings={settings} onSave={saveSettings} onClose={() => setSettingsOpen(false)} />}
     </>

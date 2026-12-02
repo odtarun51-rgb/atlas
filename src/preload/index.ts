@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { IpcChannels, type AtlasApi } from "@shared/ipc";
-import type { Analysis, ProgressEvent } from "@shared/types";
+import type { Analysis, AppUpdate, ProgressEvent } from "@shared/types";
 
 const api: AtlasApi = {
   analyze: (url, force) => ipcRenderer.invoke(IpcChannels.analyze, url, force),
@@ -28,6 +28,12 @@ const api: AtlasApi = {
     const handler = (_event: Electron.IpcRendererEvent, payload: Analysis) => listener(payload);
     ipcRenderer.on(IpcChannels.analysisUpdated, handler);
     return () => ipcRenderer.removeListener(IpcChannels.analysisUpdated, handler);
+  },
+  getAppUpdate: () => ipcRenderer.invoke(IpcChannels.getAppUpdate),
+  onAppUpdateAvailable: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: AppUpdate) => listener(payload);
+    ipcRenderer.on(IpcChannels.appUpdateAvailable, handler);
+    return () => ipcRenderer.removeListener(IpcChannels.appUpdateAvailable, handler);
   },
 };
 
