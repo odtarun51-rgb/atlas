@@ -30,6 +30,7 @@ const api: AtlasApi = {
     return () => ipcRenderer.removeListener(IpcChannels.analysisUpdated, handler);
   },
   getAppUpdate: () => ipcRenderer.invoke(IpcChannels.getAppUpdate),
+  installAppUpdate: () => ipcRenderer.invoke(IpcChannels.installAppUpdate),
   onAppUpdateAvailable: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: AppUpdate) => listener(payload);
     ipcRenderer.on(IpcChannels.appUpdateAvailable, handler);

@@ -33,6 +33,7 @@ export const IpcChannels = {
   analysisUpdated: "atlas:analysis-updated",
   getAppUpdate: "atlas:get-app-update",
   appUpdateAvailable: "atlas:app-update-available",
+  installAppUpdate: "atlas:install-app-update",
 } as const;
 
 export type ExportKind = "png" | "svg" | "json";
@@ -62,4 +63,6 @@ export interface AtlasApi {
   /** A newer Atlas release on GitHub, if one was found since launch. */
   getAppUpdate(): Promise<AppUpdate | null>;
   onAppUpdateAvailable(listener: (update: AppUpdate) => void): () => void;
+  /** Downloads the update, quits, swaps the app bundle and relaunches. */
+  installAppUpdate(): Promise<void>;
 }

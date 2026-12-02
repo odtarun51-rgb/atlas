@@ -30,7 +30,9 @@ class AtlasApp {
   private readonly pipeline: AnalysisPipeline;
   private readonly review: ReviewService;
   private readonly mirror: RepoMirror;
-  private readonly updater = new AppUpdater((update) => this.window?.webContents.send(IpcChannels.appUpdateAvailable, update));
+  private readonly updater = new AppUpdater(this.runner, (update) =>
+    this.window?.webContents.send(IpcChannels.appUpdateAvailable, update),
+  );
 
   constructor() {
     const dataDir = app.getPath("userData");
@@ -141,6 +143,7 @@ class AtlasApp {
     });
     ipcMain.handle(IpcChannels.checkTools, () => this.checkTools());
     ipcMain.handle(IpcChannels.getAppUpdate, () => this.updater.current());
+    ipcMain.handle(IpcChannels.installAppUpdate, () => this.updater.install());
   }
 
   private provider(): ClaudeProvider {
