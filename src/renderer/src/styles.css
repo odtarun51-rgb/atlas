@@ -699,6 +699,21 @@ button {
   color: var(--muted);
   pointer-events: none;
 }
+.canvas-busy {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
 .react-flow {
   --xy-background-color: var(--canvas);
   --xy-edge-label-background-color: var(--panel);

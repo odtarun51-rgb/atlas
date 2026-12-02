@@ -1,4 +1,5 @@
-import ELK, { type ElkExtendedEdge, type ElkNode } from "elkjs/lib/elk.bundled.js";
+import ELK, { type ElkExtendedEdge, type ElkNode } from "elkjs/lib/elk-api.js";
+import ElkWorker from "elkjs/lib/elk-worker.min.js?worker";
 import type { GraphSpec, SpecNode } from "./GraphBuilder";
 
 export interface PositionedNode {
@@ -11,15 +12,50 @@ export interface PositionedNode {
 
 const groupKinds = new Set(["file-group", "class-group", "lane"]);
 
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export class ElkLayouter {
-  private readonly elk = new ELK();
+  private static readonly CACHE_SIZE = 30;
+
+  // A worker, because a layered layout of a few hundred nodes takes seconds and would freeze the window.
+  private readonly elk = new ELK({ workerFactory: () => new ElkWorker() });
+  /** Boxes by graph shape, so going back to a view or scope reuses its layout instead of recomputing it. */
+  private readonly cache = new Map<string, Map<string, Box>>();
 
   async layout(spec: GraphSpec): Promise<PositionedNode[]> {
     if (spec.nodes.length === 0) return [];
-    return spec.laneLayout ? this.lanes(spec) : this.layered(spec);
+    if (spec.laneLayout) return this.lanes(spec);
+
+    const key = this.shapeKey(spec);
+    let boxes = this.cache.get(key);
+    if (boxes) {
+      this.cache.delete(key);
+    } else {
+      boxes = await this.layered(spec);
+      if (this.cache.size >= ElkLayouter.CACHE_SIZE) this.cache.delete(this.cache.keys().next().value!);
+    }
+    this.cache.set(key, boxes);
+    // ELK's order lists every group before its children, which React Flow requires.
+    const specById = new Map(spec.nodes.map((node) => [node.id, node]));
+    return [...boxes].flatMap(([id, box]) => {
+      const node = specById.get(id);
+      return node ? [{ spec: node, ...box }] : [];
+    });
   }
 
-  private async layered(spec: GraphSpec): Promise<PositionedNode[]> {
+  /** Everything ELK reads: the nesting, sizes and edges. Labels and colours don't change the layout. */
+  private shapeKey(spec: GraphSpec): string {
+    const nodes = spec.nodes.map((node) => `${node.id}|${node.parentId ?? ""}|${node.kind}|${node.width}x${node.height}`);
+    const edges = spec.edges.map((edge) => `${edge.source}>${edge.target}`);
+    return `${nodes.join(";")}#${edges.join(";")}`;
+  }
+
+  private async layered(spec: GraphSpec): Promise<Map<string, Box>> {
     const byParent = new Map<string | null, SpecNode[]>();
     for (const node of spec.nodes) byParent.set(node.parentId, [...(byParent.get(node.parentId) ?? []), node]);
 
@@ -55,16 +91,16 @@ export class ElkLayouter {
 
     const result = await this.elk.layout(root);
     const specById = new Map(spec.nodes.map((node) => [node.id, node]));
-    const positioned: PositionedNode[] = [];
+    const boxes = new Map<string, Box>();
     const collect = (node: ElkNode) => {
       const nodeSpec = specById.get(node.id);
       if (nodeSpec) {
-        positioned.push({ spec: nodeSpec, x: node.x ?? 0, y: node.y ?? 0, width: node.width ?? nodeSpec.width, height: node.height ?? nodeSpec.height });
+        boxes.set(node.id, { x: node.x ?? 0, y: node.y ?? 0, width: node.width ?? nodeSpec.width, height: node.height ?? nodeSpec.height });
       }
       for (const child of node.children ?? []) collect(child);
     };
     for (const child of result.children ?? []) collect(child);
-    return positioned;
+    return boxes;
   }
 
   /** Architecture lanes are columns in a fixed order, so the picture reads left to right like the system. */
