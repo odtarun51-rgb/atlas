@@ -2,30 +2,68 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [master]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   mac:
     runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Tag matches package.json version
-        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      # Next version = last v* tag + 1 patch, unless package.json was bumped above it (minor/major releases).
+      - name: Pick version
+        id: version
+        run: |
+          LAST=$(git tag --list 'v*' --sort=-v:refname | head -1)
+          PKG=$(node -p 'require("./package.json").version')
+          NEXT=$(node -e '
+            const [pkg, last] = process.argv.slice(1);
+            if (!last) { console.log(pkg); process.exit(0); }
+            const parse = (v) => v.replace(/^v/, "").split(".").map(Number);
+            const p = parse(pkg), l = parse(last);
+            const pkgIsNewer = p[0] - l[0] || p[1] - l[1] || p[2] - l[2];
+            console.log(pkgIsNewer > 0 ? pkg : `${l[0]}.${l[1]}.${l[2] + 1}`);
+          ' "$PKG" "$LAST")
+          echo "Last tag: ${LAST:-none}, package.json: $PKG, releasing: $NEXT"
+          echo "version=$NEXT" >> "$GITHUB_OUTPUT"
+      - run: npm version "${{ steps.version.outputs.version }}" --no-git-tag-version --allow-same-version
       - run: npm run lint
       - run: npx electron-vite build
-      # electron-builder's arm64 and x64 publishers each create a missing release, which duplicated it; create it once here.
-      - name: Create GitHub release
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "${GITHUB_REF_NAME#v}" --notes ""
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # One draft up front: electron-builder's arm64 and x64 publishers would otherwise each create a release.
+      - name: Create draft release
+        run: |
+          TAG="v${{ steps.version.outputs.version }}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "${{ steps.version.outputs.version }}" --notes ""
       - run: npx electron-builder --mac --publish always
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Publishing creates the tag; a failed build stays a draft, so the in-app update check never sees it.
+      - name: Publish release
+        run: gh release edit "v${{ steps.version.outputs.version }}" --draft=false --latest
+      # Pushes made with GITHUB_TOKEN don't trigger workflows, so this commit doesn't start another release.
+      - name: Commit version bump to master
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          git diff --cached --quiet && exit 0
+          git commit -m "chore: release v$VERSION [skip ci]"
+          git pull --rebase origin master
+          git push origin HEAD:master
