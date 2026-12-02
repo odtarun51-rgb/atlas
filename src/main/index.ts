@@ -19,6 +19,7 @@ import { CommandRunner } from "./services/CommandRunner";
 import { GitHubPrClient } from "./services/GitHubPrClient";
 import { RepoMirror } from "./services/RepoMirror";
 import { AtlasStore } from "./store/AtlasStore";
+import { AppUpdater } from "./services/AppUpdater";
 
 class AtlasApp {
   private window: BrowserWindow | null = null;
@@ -29,6 +30,7 @@ class AtlasApp {
   private readonly pipeline: AnalysisPipeline;
   private readonly review: ReviewService;
   private readonly mirror: RepoMirror;
+  private readonly updater = new AppUpdater((update) => this.window?.webContents.send(IpcChannels.appUpdateAvailable, update));
 
   constructor() {
     const dataDir = app.getPath("userData");
@@ -55,6 +57,7 @@ class AtlasApp {
       this.applyTheme();
       this.registerIpc();
       this.createWindow();
+      this.updater.start();
       app.on("activate", () => {
         if (BrowserWindow.getAllWindows().length === 0) this.createWindow();
       });
@@ -137,6 +140,7 @@ class AtlasApp {
       return undefined;
     });
     ipcMain.handle(IpcChannels.checkTools, () => this.checkTools());
+    ipcMain.handle(IpcChannels.getAppUpdate, () => this.updater.current());
   }
 
   private provider(): ClaudeProvider {

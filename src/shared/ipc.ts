@@ -1,6 +1,7 @@
 import type { ChatAnswer } from "./narrative";
 import type {
   Analysis,
+  AppUpdate,
   ChatTurn,
   ProgressEvent,
   PrUpdate,
@@ -30,6 +31,8 @@ export const IpcChannels = {
   checkTools: "atlas:check-tools",
   progress: "atlas:progress",
   analysisUpdated: "atlas:analysis-updated",
+  getAppUpdate: "atlas:get-app-update",
+  appUpdateAvailable: "atlas:app-update-available",
 } as const;
 
 export type ExportKind = "png" | "svg" | "json";
@@ -56,4 +59,7 @@ export interface AtlasApi {
   checkTools(): Promise<ToolStatus>;
   onProgress(listener: (event: ProgressEvent) => void): () => void;
   onAnalysisUpdated(listener: (analysis: Analysis) => void): () => void;
+  /** A newer Atlas release on GitHub, if one was found since launch. */
+  getAppUpdate(): Promise<AppUpdate | null>;
+  onAppUpdateAvailable(listener: (update: AppUpdate) => void): () => void;
 }
