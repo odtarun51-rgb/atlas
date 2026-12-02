@@ -38,7 +38,7 @@
   --border: #2d2f36;
   --border-strong: #3d3f48;
   --text: #e7e7ea;
-  --muted: #9a9ba4;
+  --muted: #b1b2bb;
   --accent: #5b9bff;
   --accent-soft: rgba(91, 155, 255, 0.14);
   --grid: #26272d;
@@ -819,7 +819,7 @@ button {
   text-decoration-color: var(--removed);
 }
 .symbol-node.delta-modified {
-  background: repeating-linear-gradient(135deg, var(--panel), var(--panel) 9px, var(--modified-bg) 9px, var(--modified-bg) 18px);
+  background: linear-gradient(var(--modified-bg), var(--modified-bg)), var(--panel);
 }
 .symbol-node.delta-added {
   background: linear-gradient(var(--added-bg), var(--added-bg)), var(--panel);
