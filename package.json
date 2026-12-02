@@ -1,7 +1,7 @@
 {
   "name": "atlas",
   "productName": "Atlas",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Paste a GitHub PR link and see the change as architecture, call-graph and data-flow diagrams.",
   "private": true,
   "type": "module",
