@@ -21,6 +21,6 @@ mac:
   hardenedRuntime: false
 publish:
   provider: github
-  owner: tarunxhttps
+  owner: odtarun51-rgb
   repo: atlas
   releaseType: release

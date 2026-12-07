@@ -17,7 +17,7 @@ const { autoUpdater } = electronUpdater;
  * bundle after quitting and relaunches.
  */
 export class AppUpdater {
-  private static readonly REPO_URL = "https://github.com/tarunxhttps/atlas";
+  private static readonly REPO_URL = "https://github.com/odtarun51-rgb/atlas";
   private static readonly CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
   private available: AppUpdate | null = null;
