@@ -56,17 +56,3 @@ jobs:
       # Publishing creates the tag; a failed build stays a draft, so the in-app update check never sees it.
       - name: Publish release
         run: gh release edit "v${{ steps.version.outputs.version }}" --draft=false --latest
-      # Pushes made with GITHUB_TOKEN don't trigger workflows, so this commit doesn't start another release.
-      - name: Commit version bump to master
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Bump on top of the latest master (not this run's commit), so overlapping releases never conflict.
-          git fetch origin master
-          git checkout --force -B release-bump origin/master
-          npm version "$VERSION" --no-git-tag-version --allow-same-version
-          git add package.json package-lock.json
-          git diff --cached --quiet && exit 0
-          git commit -m "chore: release v$VERSION [skip ci]"
-          git push origin HEAD:master
