@@ -8,6 +8,7 @@ import {
   type ProgressEvent,
   type RecentPr,
   type RecentPrStatuses,
+  type RequestedPr,
   type ToolStatus,
 } from "@shared/types";
 import logoUrl from "../../../../resources/icon.svg";
@@ -41,11 +42,6 @@ enum HomeSort {
   LastOpened = "last-opened",
   MostLines = "most-lines",
   LeastReviewed = "least-reviewed",
-}
-
-enum ReviewAsk {
-  Request = "request",
-  Rereview = "rereview",
 }
 
 const filterLabels: Record<HomeFilter, string> = {
@@ -83,19 +79,25 @@ const narrativeLabels: Record<NarrativeStatus, string> = {
   disabled: "No AI explanation",
 };
 
-const avatarColors = ["var(--accent)", "var(--added)", "var(--modified)", "var(--removed)", "var(--neighbour)", "var(--class-frame)"];
-
-/** Asked and not reviewed yet, or asked again after the author pushed past your last review. */
-function reviewAsk(pr: RecentPr, live: PrLiveStatus | undefined, viewer: string | null): ReviewAsk | null {
-  if (!live || !viewer || live.state !== PrState.Open || pr.author === viewer) return null;
-  const mine = live.reviewers.find((reviewer) => !reviewer.team && reviewer.login === viewer);
-  if (!mine) return null;
-  if (mine.status === ReviewerStatus.Requested) return ReviewAsk.Request;
-  if ((mine.status === ReviewerStatus.ChangesRequested || mine.status === ReviewerStatus.Commented) && mine.outdated) return ReviewAsk.Rereview;
-  return null;
+/** A card on the home page: a PR mapped in Atlas, or one asking for your review that you haven't opened yet (no `openedAt`). */
+interface HomePr extends Omit<RecentPr, "openedAt"> {
+  openedAt: string | null;
 }
 
-function reviewedCount(pr: RecentPr): number {
+function requestedCard(pr: RequestedPr): HomePr {
+  return { ...pr, headSha: "", openedAt: null, summary: null, reviewed: 0 };
+}
+
+const avatarColors = ["var(--accent)", "var(--added)", "var(--modified)", "var(--removed)", "var(--neighbour)", "var(--class-frame)"];
+
+/** Your review is requested by name on an open PR that nobody has approved yet. */
+function needsMyReview(pr: HomePr, live: PrLiveStatus | undefined, viewer: string | null): boolean {
+  if (!live || !viewer || live.state !== PrState.Open || pr.author === viewer) return false;
+  if (live.reviewers.some((reviewer) => reviewer.status === ReviewerStatus.Approved)) return false;
+  return live.reviewers.some((reviewer) => !reviewer.team && reviewer.login === viewer && reviewer.status === ReviewerStatus.Requested);
+}
+
+function reviewedCount(pr: HomePr): number {
   return Math.min(pr.reviewed, pr.summary?.reviewTotal ?? 0);
 }
 
@@ -121,10 +123,17 @@ export function Home({ loadingUrl, progress, error, onOpen, onOpenSettings }: Pr
 
   const live = useMemo(() => new Map((statuses?.prs ?? []).map((status) => [status.key, status])), [statuses]);
   const viewer = statuses?.viewer ?? null;
+  const cards: HomePr[] = useMemo(
+    () => [
+      ...(statuses?.requested ?? []).map(requestedCard).filter((pr) => needsMyReview(pr, live.get(pr.key), viewer)),
+      ...recent,
+    ],
+    [recent, statuses, live, viewer],
+  );
 
-  const matches: Record<HomeFilter, (pr: RecentPr) => boolean> = {
+  const matches: Record<HomeFilter, (pr: HomePr) => boolean> = {
     [HomeFilter.All]: () => true,
-    [HomeFilter.NeedsMe]: (pr) => reviewAsk(pr, live.get(pr.key), viewer) !== null,
+    [HomeFilter.NeedsMe]: (pr) => needsMyReview(pr, live.get(pr.key), viewer),
     [HomeFilter.InProgress]: (pr) => reviewedCount(pr) > 0 && reviewedCount(pr) < (pr.summary?.reviewTotal ?? 0),
     [HomeFilter.Mine]: (pr) => viewer !== null && pr.author === viewer,
     [HomeFilter.Done]: (pr) => {
@@ -134,7 +143,7 @@ export function Home({ loadingUrl, progress, error, onOpen, onOpenSettings }: Pr
   };
 
   const query = search.trim().toLowerCase();
-  const shown = recent
+  const shown = cards
     .filter(matches[filter])
     .filter((pr) => !query || [pr.title, pr.key, pr.author ?? ""].some((text) => text.toLowerCase().includes(query)));
   if (sort === HomeSort.MostLines) shown.sort((a, b) => lines(b) - lines(a));
@@ -197,13 +206,13 @@ export function Home({ loadingUrl, progress, error, onOpen, onOpenSettings }: Pr
           </ol>
         )}
 
-        {!loadingUrl && recent.length > 0 && (
+        {!loadingUrl && cards.length > 0 && (
           <>
             <div className="home-toolbar">
               <span className="home-section-title">Recent PRs</span>
               {Object.values(HomeFilter).map((id) => (
                 <button key={id} className={`home-chip${id === filter ? " active" : ""}`} onClick={() => setFilter(id)}>
-                  {filterLabels[id]} <span className="count">{recent.filter(matches[id]).length}</span>
+                  {filterLabels[id]} <span className="count">{cards.filter(matches[id]).length}</span>
                 </button>
               ))}
               <span className="spacer" />
@@ -253,17 +262,17 @@ export function Home({ loadingUrl, progress, error, onOpen, onOpenSettings }: Pr
   );
 }
 
-function lines(pr: RecentPr): number {
+function lines(pr: HomePr): number {
   return (pr.summary?.additions ?? 0) + (pr.summary?.deletions ?? 0);
 }
 
-function share(pr: RecentPr): number {
+function share(pr: HomePr): number {
   const total = pr.summary?.reviewTotal ?? 0;
   return total === 0 ? 1 : reviewedCount(pr) / total;
 }
 
 interface PrCardProps {
-  pr: RecentPr;
+  pr: HomePr;
   live: PrLiveStatus | undefined;
   viewer: string | null;
   loadingLive: boolean;
@@ -277,7 +286,7 @@ function PrCard({ pr, live, viewer, loadingLive, onOpen }: PrCardProps) {
   const total = summary?.reviewTotal ?? 0;
   const reviewed = reviewedCount(pr);
   const percent = total === 0 ? 0 : Math.round((reviewed / total) * 100);
-  const ask = reviewAsk(pr, live, viewer);
+  const ask = needsMyReview(pr, live, viewer);
 
   return (
     <button className={`pr-card${ask ? " needs-me" : ""}`} title={`Open ${pr.key} in Atlas`} onClick={onOpen}>
@@ -287,8 +296,7 @@ function PrCard({ pr, live, viewer, loadingLive, onOpen }: PrCardProps) {
         </span>
         <span className="pr-card-number">#{number}</span>
         <span className="pr-card-pills">
-          {ask === ReviewAsk.Request && <span className="pr-pill ask">👀 Your review requested</span>}
-          {ask === ReviewAsk.Rereview && <span className="pr-pill ask">↻ Re-review</span>}
+          {ask && <span className="pr-pill ask">👀 Your review requested</span>}
           {live && live.newCommits !== 0 && (
             <span className="pr-pill new-commits">
               {live.newCommits === null ? "↓ Updated" : `↓ ${live.newCommits} new commit${live.newCommits > 1 ? "s" : ""}`}
@@ -353,7 +361,7 @@ function PrCard({ pr, live, viewer, loadingLive, onOpen }: PrCardProps) {
 
       <div className="pr-card-foot">
         {summary && <span className="muted">{narrativeLabels[summary.narrativeStatus]}</span>}
-        <span className="pr-card-when">Last opened {timeAgo(pr.openedAt)}</span>
+        <span className="pr-card-when">{pr.openedAt ? `Last opened ${timeAgo(pr.openedAt)}` : "Not opened in Atlas yet"}</span>
       </div>
     </button>
   );

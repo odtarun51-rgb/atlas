@@ -1,5 +1,6 @@
 import {
   PrState,
+  prKey,
   ReviewEvent,
   ReviewerStatus,
   ThreadState,
@@ -16,6 +17,7 @@ import {
   type PrReviewThread,
   type PrUpdate,
   type RecentPrStatuses,
+  type RequestedPr,
   type ReviewCommentState,
 } from "@shared/types";
 import type { CommandRunner } from "./CommandRunner";
@@ -79,7 +81,14 @@ interface GhPrCard {
   author: { login: string } | null;
   commits: { nodes: { commit: { oid: string } }[] };
   reviewRequests: { nodes: { requestedReviewer: { __typename: string; login?: string; slug?: string } | null }[] };
-  latestReviews: { nodes: { state: GhReviewState; author: { login: string } | null; commit: { oid: string } | null }[] };
+  latestReviews: { nodes: { state: GhReviewState; author: { login: string } | null }[] };
+}
+
+interface GhRequestedCard extends GhPrCard {
+  number: number;
+  url: string;
+  title: string;
+  repository: { name: string; owner: { login: string } };
 }
 
 interface GhPrView {
@@ -212,7 +221,9 @@ export class GitHubPrClient {
     return states;
   }
 
-  /** One GraphQL call for every PR on the home page. PRs GitHub can't return (deleted, no access) are left out. */
+  private static readonly requestedSearch = "is:pr is:open draft:false archived:false user-review-requested:@me";
+
+  /** One GraphQL call for every PR on the home page, plus open PRs asking for the viewer's review. PRs GitHub can't return (deleted, no access) are left out. */
   async recentStatuses(prs: { key: string; ref: PrRef; knownHeadSha: string }[]): Promise<RecentPrStatuses> {
     const variables = prs.flatMap((_pr, index) => [`$o${index}: String!`, `$r${index}: String!`, `$n${index}: Int!`]);
     const fields = prs.map((_pr, index) => `p${index}: repository(owner: $o${index}, name: $r${index}) { pullRequest(number: $n${index}) { ...Card } }`);
@@ -220,14 +231,23 @@ export class GitHubPrClient {
       state isDraft headRefOid author { login }
       commits(last: 100) { nodes { commit { oid } } }
       reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Mannequin { login } ... on Team { slug } } } }
-      latestReviews(first: 20) { nodes { state author { login } commit { oid } } }
+      latestReviews(first: 20) { nodes { state author { login } } }
     }
-    query${variables.length ? `(${variables.join(", ")})` : ""} { viewer { login } ${fields.join(" ")} }`;
+    query${variables.length ? `(${variables.join(", ")})` : ""} {
+      viewer { login }
+      requested: search(query: "${GitHubPrClient.requestedSearch}", type: ISSUE, first: 30) {
+        nodes { ... on PullRequest { number url title repository { name owner { login } } ...Card } }
+      }
+      ${fields.join(" ")}
+    }`;
     const args = ["api", "graphql", "-f", `query=${query}`];
     prs.forEach((pr, index) => args.push("-f", `o${index}=${pr.ref.owner}`, "-f", `r${index}=${pr.ref.repo}`, "-F", `n${index}=${pr.ref.number}`));
     // gh exits 1 when any one PR errors but still prints the others, so read stdout either way.
     const { stdout, stderr } = await this.runner.run("gh", args, { timeoutMs: 60_000, okCodes: [0, 1] });
-    let data: Record<string, { pullRequest: GhPrCard | null } | null> & { viewer?: { login: string } };
+    let data: Record<string, { pullRequest: GhPrCard | null } | null> & {
+      viewer?: { login: string };
+      requested?: { nodes: Partial<GhRequestedCard>[] };
+    };
     try {
       data = (JSON.parse(stdout) as { data?: typeof data }).data ?? {};
     } catch {
@@ -240,7 +260,18 @@ export class GitHubPrClient {
       const card = data[`p${index}`]?.pullRequest;
       if (card) statuses.push(this.toLiveStatus(pr.key, pr.knownHeadSha, card));
     });
-    return { viewer: data.viewer.login, prs: statuses };
+
+    const known = new Set(prs.map((pr) => pr.key));
+    const requested: RequestedPr[] = [];
+    for (const node of data.requested?.nodes ?? []) {
+      if (!node.url || !node.repository || node.number === undefined) continue;
+      const card = node as GhRequestedCard;
+      const key = prKey({ owner: card.repository.owner.login, repo: card.repository.name, number: card.number });
+      if (known.has(key)) continue;
+      requested.push({ key, url: card.url, title: card.title, author: card.author?.login });
+      statuses.push(this.toLiveStatus(key, card.headRefOid, card));
+    }
+    return { viewer: data.viewer.login, prs: statuses, requested };
   }
 
   private toLiveStatus(key: string, knownHeadSha: string, card: GhPrCard): PrLiveStatus {
@@ -253,14 +284,14 @@ export class GitHubPrClient {
       const status = GitHubPrClient.reviewStates[review.state];
       const login = review.author?.login;
       if (!status || !login || login === card.author?.login) continue;
-      reviewers.set(login, { login, team: false, status, outdated: review.commit?.oid !== card.headRefOid });
+      reviewers.set(login, { login, team: false, status });
     }
     // A request made after someone reviewed means they've been asked again, so it replaces their old review.
     for (const request of card.reviewRequests.nodes) {
       const reviewer = request.requestedReviewer;
       const login = reviewer?.login ?? reviewer?.slug;
       if (!login) continue;
-      reviewers.set(login, { login, team: reviewer?.__typename === GhReviewerType.Team, status: ReviewerStatus.Requested, outdated: false });
+      reviewers.set(login, { login, team: reviewer?.__typename === GhReviewerType.Team, status: ReviewerStatus.Requested });
     }
 
     const state = card.state === GhPrState.Merged ? PrState.Merged : card.state === GhPrState.Closed ? PrState.Closed : card.isDraft ? PrState.Draft : PrState.Open;
