@@ -178,8 +178,6 @@ export interface PrReviewer {
   login: string;
   team: boolean;
   status: ReviewerStatus;
-  /** The review was left on an older commit than the PR's head. */
-  outdated: boolean;
 }
 
 export interface PrLiveStatus {
@@ -190,9 +188,18 @@ export interface PrLiveStatus {
   reviewers: PrReviewer[];
 }
 
+/** An open PR that asks for the viewer's review by name and hasn't been mapped in Atlas yet. */
+export interface RequestedPr {
+  key: string;
+  url: string;
+  title: string;
+  author?: string;
+}
+
 export interface RecentPrStatuses {
   viewer: string;
   prs: PrLiveStatus[];
+  requested: RequestedPr[];
 }
 
 export interface RepoCorrections {
