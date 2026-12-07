@@ -1,8 +1,9 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useReactFlow, useViewport } from "@xyflow/react";
-import type { CodeSymbol } from "@shared/types";
+import type { CodeSymbol, Delta, FileStatus } from "@shared/types";
 import { changePreview } from "../lib/codePreview";
 import { useWorkspace } from "../lib/WorkspaceContext";
+import { severityOrder, type AttentionItem } from "./Panels";
 
 interface Props {
   /** Canvas node at the other end of the highlighted line; files are `file:<path>`. */
@@ -102,10 +103,12 @@ export function EdgePeek({ nodeId, edgeEnds, direction, position }: Props) {
       style={placement ? { left: placement.left, top: placement.top } : { visibility: "hidden", left: 0, top: 0 }}
     >
       <div className="peek-head">
-        <span className="muted small">
-          {direction === "out" ? "Calls →" : "← Called by"} {position}
+        <span>
+          <b>{direction === "out" ? "Calls →" : "← Called by"}</b> {position}
         </span>
-        <span className="muted tiny">Enter to go · ⌘{direction === "out" ? "→" : "←"} next · Esc</span>
+        <span className="peek-hints">
+          <span className="kbd">↵</span> go <span className="kbd">⌘{direction === "out" ? "→" : "←"}</span> next <span className="kbd">esc</span>
+        </span>
       </div>
       <EntityPeek nodeId={nodeId} />
     </div>
@@ -144,9 +147,12 @@ function EntityPeek({ nodeId }: { nodeId: string }) {
   if (entity?.kind === "component") {
     return (
       <>
-        <div className="peek-title">{entity.component.label}</div>
-        <div className="muted small">
-          {entity.component.kind} · {entity.component.delta}
+        <div className="peek-title">
+          <span className={`delta-dot delta-${entity.component.delta}`} /> {entity.component.label}
+        </div>
+        <div className="peek-meta">
+          <span className="muted small">{entity.component.kind}</span>
+          {entity.component.delta !== "unchanged" && <span className={`pill delta-${entity.component.delta}`}>{entity.component.delta}</span>}
         </div>
         <p className="peek-summary">{entity.component.summary.split("\n")[0]}</p>
       </>
@@ -167,8 +173,11 @@ function SymbolPeek({ symbol }: { symbol: CodeSymbol }) {
       </div>
       <div className="peek-meta">
         <span className="muted small">{symbol.path}</span>
-        {!symbol.inPr && <span className="badge neighbour">outside PR</span>}
-        {symbol.delta !== "unchanged" && <span className={`badge delta-${symbol.delta}`}>{symbol.formattingOnly ? "format" : symbol.delta}</span>}
+        {!symbol.inPr && <span className="pill neighbour">outside PR</span>}
+        {symbol.delta !== "unchanged" && (
+          <span className={`pill ${symbol.formattingOnly ? "delta-unchanged" : `delta-${symbol.delta}`}`}>{symbol.formattingOnly ? "≡ format only" : symbol.delta}</span>
+        )}
+        {symbol.movedFrom && <span className="pill delta-unchanged">↪ moved from {symbol.movedFrom.split("/").pop()}</span>}
         {(symbol.additions > 0 || symbol.deletions > 0) && (
           <span className="small">
             <span className="plus">+{symbol.additions}</span> <span className="minus">−{symbol.deletions}</span>
@@ -176,6 +185,7 @@ function SymbolPeek({ symbol }: { symbol: CodeSymbol }) {
         )}
       </div>
       <code className="peek-signature">{side.signature}</code>
+      <AttentionNotes items={model.attentionFor(symbol.id)} />
       <pre className="peek-code">
         {lines.map((line, index) => (
           <div key={index} className={`hunk-line ${line.kind}`}>
@@ -184,6 +194,24 @@ function SymbolPeek({ symbol }: { symbol: CodeSymbol }) {
           </div>
         ))}
       </pre>
+    </>
+  );
+}
+
+const statusDelta: Record<FileStatus, Delta> = { added: "added", modified: "modified", removed: "removed", renamed: "modified" };
+const maxNotes = 2;
+
+/** Claude's review notes on what's under the pointer, worst first. */
+function AttentionNotes({ items }: { items: AttentionItem[] }) {
+  if (items.length === 0) return null;
+  const worstFirst = [...items].sort((a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity));
+  return (
+    <>
+      {worstFirst.slice(0, maxNotes).map((item) => (
+        <div key={item.id} className={`peek-attention ${item.severity}`}>
+          ⚠︎ {item.note}
+        </div>
+      ))}
     </>
   );
 }
@@ -197,7 +225,7 @@ function FilePeek({ path }: { path: string }) {
       <div className="peek-title">▤ {path.split("/").pop()}</div>
       <div className="peek-meta">
         <span className="muted small">{path}</span>
-        {file ? <span className="badge delta-modified">{file.status}</span> : <span className="badge neighbour">outside PR</span>}
+        {file ? <span className={`pill delta-${statusDelta[file.status]}`}>{file.status}</span> : <span className="pill neighbour">outside PR</span>}
         {file && (
           <span className="small">
             <span className="plus">+{file.additions}</span> <span className="minus">−{file.deletions}</span>
@@ -214,6 +242,7 @@ function FilePeek({ path }: { path: string }) {
           {changed.length > 6 && <div className="muted small">and {changed.length - 6} more</div>}
         </div>
       )}
+      <AttentionNotes items={model.attentionForPath(path)} />
     </>
   );
 }

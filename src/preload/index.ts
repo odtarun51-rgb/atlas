@@ -7,6 +7,7 @@ const api: AtlasApi = {
   regenerateNarrative: (key) => ipcRenderer.invoke(IpcChannels.regenerateNarrative, key),
   loadAnalysis: (key) => ipcRenderer.invoke(IpcChannels.loadAnalysis, key),
   listRecent: () => ipcRenderer.invoke(IpcChannels.listRecent),
+  recentStatuses: () => ipcRenderer.invoke(IpcChannels.recentStatuses),
   ask: (key, question, focusIds, history) => ipcRenderer.invoke(IpcChannels.ask, key, question, focusIds, history),
   getSettings: () => ipcRenderer.invoke(IpcChannels.getSettings),
   saveSettings: (patch) => ipcRenderer.invoke(IpcChannels.saveSettings, patch),
@@ -30,6 +31,13 @@ const api: AtlasApi = {
     return () => ipcRenderer.removeListener(IpcChannels.analysisUpdated, handler);
   },
   getAppUpdate: () => ipcRenderer.invoke(IpcChannels.getAppUpdate),
+  prConversation: (key) => ipcRenderer.invoke(IpcChannels.prConversation, key),
+  postComment: (key, comment) => ipcRenderer.invoke(IpcChannels.postComment, key, comment),
+  replyToComment: (key, commentId, body) => ipcRenderer.invoke(IpcChannels.replyToComment, key, commentId, body),
+  setThreadResolved: (key, threadId, resolved) => ipcRenderer.invoke(IpcChannels.setThreadResolved, key, threadId, resolved),
+  submitReview: (key, body, drafts) => ipcRenderer.invoke(IpcChannels.submitReview, key, body, drafts),
+  getDraftComments: (key) => ipcRenderer.invoke(IpcChannels.getDraftComments, key),
+  saveDraftComments: (key, drafts) => ipcRenderer.invoke(IpcChannels.saveDraftComments, key, drafts),
   installAppUpdate: () => ipcRenderer.invoke(IpcChannels.installAppUpdate),
   onAppUpdateAvailable: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: AppUpdate) => listener(payload);

@@ -138,6 +138,61 @@ export interface RecentEntry {
   author?: string;
   headSha: string;
   openedAt: string;
+  /** Missing on entries saved before summaries were recorded; filled from the saved analysis when listed. */
+  summary?: PrSummary;
+}
+
+/** The PR at its last mapped commit, kept in the recent list so the home page needn't load every analysis. */
+export interface PrSummary {
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  headRef: string;
+  baseRef: string;
+  reviewTotal: number;
+  narrativeStatus: NarrativeStatus;
+}
+
+/** One home-page card before GitHub has answered: everything here is read from disk. */
+export interface RecentPr extends Omit<RecentEntry, "summary"> {
+  summary: PrSummary | null;
+  reviewed: number;
+}
+
+export enum PrState {
+  Open = "open",
+  Draft = "draft",
+  Merged = "merged",
+  Closed = "closed",
+}
+
+export enum ReviewerStatus {
+  Requested = "requested",
+  Approved = "approved",
+  ChangesRequested = "changes_requested",
+  Commented = "commented",
+}
+
+export interface PrReviewer {
+  /** A user's login, or a team's slug. */
+  login: string;
+  team: boolean;
+  status: ReviewerStatus;
+  /** The review was left on an older commit than the PR's head. */
+  outdated: boolean;
+}
+
+export interface PrLiveStatus {
+  key: string;
+  state: PrState;
+  /** Commits pushed after the one last mapped in Atlas; null when that commit is gone (force-push) or too far back. */
+  newCommits: number | null;
+  reviewers: PrReviewer[];
+}
+
+export interface RecentPrStatuses {
+  viewer: string;
+  prs: PrLiveStatus[];
 }
 
 export interface RepoCorrections {
@@ -215,4 +270,82 @@ export function repoKey(ref: PrRef): string {
 export interface AppUpdate {
   version: string;
   downloadUrl: string;
+}
+
+/** Appended to every comment, reply and review summary Atlas posts on GitHub. */
+export const atlasFooter = "— added via Atlas";
+
+export function withAtlasFooter(body: string): string {
+  const text = body.trimEnd();
+  return text ? `${text}\n\n${atlasFooter}` : atlasFooter;
+}
+
+/** GitHub's diff sides: LEFT is the merge base (old line numbers), RIGHT the PR head (new line numbers). */
+export enum DiffSide {
+  Left = "LEFT",
+  Right = "RIGHT",
+}
+
+/** Atlas only comments; approving or requesting changes is left to github.com. */
+export enum ReviewEvent {
+  Comment = "COMMENT",
+}
+
+export enum ThreadState {
+  Open = "open",
+  Resolved = "resolved",
+}
+
+export enum ReviewCommentState {
+  Pending = "PENDING",
+  Submitted = "SUBMITTED",
+}
+
+export interface PrReviewComment {
+  id: number;
+  author: string;
+  body: string;
+  createdAt: string;
+  url: string;
+  state: ReviewCommentState;
+}
+
+export interface PrReviewThread {
+  id: string;
+  path: string;
+  side: DiffSide;
+  /** The thread's last line at the PR head; null when GitHub can no longer place it, or for a file-level comment. */
+  line: number | null;
+  startLine: number | null;
+  originalLine: number | null;
+  state: ThreadState;
+  outdated: boolean;
+  /** The commented line as it read when the thread started, for outdated threads. */
+  originalText: string | null;
+  canReply: boolean;
+  canResolve: boolean;
+  canUnresolve: boolean;
+  comments: PrReviewComment[];
+}
+
+export interface PrConversation {
+  viewer: string;
+  threads: PrReviewThread[];
+  /** Comments in a review the viewer started on github.com and hasn't submitted; GitHub allows one pending review per person. */
+  pendingOnGitHub: number | null;
+}
+
+/** A line comment; `startLine` is set for a range, on the same side as `line`. */
+export interface LineComment {
+  path: string;
+  side: DiffSide;
+  line: number;
+  startLine: number | null;
+  body: string;
+}
+
+/** A review comment kept in Atlas until the review is submitted. */
+export interface DraftComment extends LineComment {
+  id: string;
+  createdAt: string;
 }

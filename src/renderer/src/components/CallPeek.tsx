@@ -41,7 +41,9 @@ export function CallPeek({ callIds, x, y, width, height }: Props) {
       {calls.slice(0, maxCalls).map(({ call, caller, callee, lines }) => (
         <div key={call.id} className="call-peek-call">
           <div className="call-peek-title">
+            <span className={`delta-dot delta-${caller.delta}`} />
             {model.label(caller)} → {model.label(callee)}
+            {call.dangling && <span className="pill delta-removed">calls removed code</span>}
           </div>
           {lines.length === 0 ? (
             <p className="peek-summary">{call.kind === "reference" ? "Uses the class (type hint, isinstance or attribute)." : "No call line recorded."}</p>

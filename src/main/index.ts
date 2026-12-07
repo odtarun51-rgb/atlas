@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, app, dialog, ipcMain, nativeTheme, shell } from "electron";
 import { IpcChannels, type ExportKind } from "@shared/ipc";
-import { prKey, type Analysis, type ChatTurn, type ProgressEvent, type SettingsPatch, type ToolStatus } from "@shared/types";
+import { prKey, type Analysis, type ChatTurn, type DraftComment, type LineComment, type ProgressEvent, type SettingsPatch, type ToolStatus } from "@shared/types";
 import { AnthropicApiProvider } from "./ai/AnthropicApiProvider";
 import { ClaudeCliProvider } from "./ai/ClaudeCliProvider";
 import type { ClaudeProvider } from "./ai/ClaudeProvider";
@@ -103,7 +103,12 @@ class AtlasApp {
       this.pipeline.regenerate(key, this.reporterFor(key), (analysis) => this.pushAnalysis(analysis)),
     );
     ipcMain.handle(IpcChannels.loadAnalysis, (_event, key: string) => this.store.loadAnalysis(key));
-    ipcMain.handle(IpcChannels.listRecent, () => this.store.recentWithAuthors());
+    ipcMain.handle(IpcChannels.listRecent, () => this.store.recentPrs());
+    ipcMain.handle(IpcChannels.recentStatuses, () =>
+      this.github.recentStatuses(
+        this.store.recent().map((entry) => ({ key: entry.key, ref: this.github.parseRef(entry.key), knownHeadSha: entry.headSha })),
+      ),
+    );
     ipcMain.handle(IpcChannels.ask, (_event, key: string, question: string, focusIds: string[], history: ChatTurn[]) => {
       const analysis = this.store.loadAnalysis(key);
       if (!analysis) throw new Error(`No saved analysis for ${key}`);
@@ -144,6 +149,40 @@ class AtlasApp {
     ipcMain.handle(IpcChannels.checkTools, () => this.checkTools());
     ipcMain.handle(IpcChannels.getAppUpdate, () => this.updater.current());
     ipcMain.handle(IpcChannels.installAppUpdate, () => this.updater.install());
+    this.registerCommentIpc();
+  }
+
+  /** PR line comments: read from GitHub and, on the user's request, posted with their own gh login. */
+  private registerCommentIpc(): void {
+    const pr = (key: string) => {
+      const analysis = this.store.loadAnalysis(key);
+      if (!analysis) throw new Error(`No saved analysis for ${key}`);
+      return analysis.pr;
+    };
+    ipcMain.handle(IpcChannels.prConversation, (_event, key: string) => this.github.conversation(pr(key)));
+    // Comments anchor to the head Atlas mapped, so their line numbers match the diff the user commented on.
+    ipcMain.handle(IpcChannels.postComment, async (_event, key: string, comment: LineComment) => {
+      const meta = pr(key);
+      await this.github.postComment(meta, meta.headSha, comment);
+      return this.github.conversation(meta);
+    });
+    ipcMain.handle(IpcChannels.replyToComment, async (_event, key: string, commentId: number, body: string) => {
+      const meta = pr(key);
+      await this.github.replyToComment(meta, commentId, body);
+      return this.github.conversation(meta);
+    });
+    ipcMain.handle(IpcChannels.setThreadResolved, async (_event, key: string, threadId: string, resolved: boolean) => {
+      await this.github.setThreadResolved(threadId, resolved);
+      return this.github.conversation(pr(key));
+    });
+    ipcMain.handle(IpcChannels.submitReview, async (_event, key: string, body: string, drafts: DraftComment[]) => {
+      const meta = pr(key);
+      await this.github.submitReview(meta, meta.headSha, body, drafts);
+      this.store.saveDraftComments(key, []);
+      return this.github.conversation(meta);
+    });
+    ipcMain.handle(IpcChannels.getDraftComments, (_event, key: string) => this.store.draftComments(key));
+    ipcMain.handle(IpcChannels.saveDraftComments, (_event, key: string, drafts: DraftComment[]) => this.store.saveDraftComments(key, drafts));
   }
 
   private provider(): ClaudeProvider {

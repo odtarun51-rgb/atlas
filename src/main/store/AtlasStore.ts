@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { safeStorage } from "electron";
-import type { Analysis, RecentEntry, ReviewState, Settings, SettingsPatch } from "@shared/types";
+import { reviewItems } from "@shared/review";
+import type { Analysis, DraftComment, PrSummary, RecentEntry, RecentPr, ReviewState, Settings, SettingsPatch } from "@shared/types";
 
 /** Review progress for one PR. Fingerprints are hashes of the code as it was when marked viewed. */
 export interface StoredReview {
@@ -74,6 +75,7 @@ export class AtlasStore {
       author: analysis.pr.author,
       headSha: analysis.pr.headSha,
       openedAt: new Date().toISOString(),
+      summary: this.summaryOf(analysis),
     });
   }
 
@@ -87,9 +89,18 @@ export class AtlasStore {
     return this.readJson<RecentEntry[]>(join(this.rootDir, "recent.json"), []);
   }
 
-  /** The recent list for the home page, with authors filled in for entries saved before they were recorded. */
-  recentWithAuthors(): RecentEntry[] {
-    return this.recent().map((entry) => (entry.author ? entry : { ...entry, author: this.loadAnalysis(entry.key, entry.headSha)?.pr.author }));
+  /** The home page's cards. Entries saved before authors or summaries were recorded are filled once and saved. */
+  recentPrs(): RecentPr[] {
+    let backfilled = false;
+    const entries = this.recent().map((entry) => {
+      if (entry.author && entry.summary) return entry;
+      const analysis = this.loadAnalysis(entry.key, entry.headSha);
+      if (!analysis) return entry;
+      backfilled = true;
+      return { ...entry, author: entry.author ?? analysis.pr.author, summary: entry.summary ?? this.summaryOf(analysis) };
+    });
+    if (backfilled) this.writeJson(join(this.rootDir, "recent.json"), entries);
+    return entries.map((entry) => ({ ...entry, summary: entry.summary ?? null, reviewed: this.review(entry.key).viewed.length }));
   }
 
   review(key: string): StoredReview {
@@ -98,6 +109,27 @@ export class AtlasStore {
 
   saveReview(key: string, review: StoredReview): void {
     this.writeJson(join(this.reviewDir, `${this.slug(key)}.json`), review);
+  }
+
+  // A file of their own: the review file is rewritten after an async GitHub sync, which would drop drafts added meanwhile.
+  draftComments(key: string): DraftComment[] {
+    return this.readJson<DraftComment[]>(join(this.reviewDir, `${this.slug(key)}__drafts.json`), []);
+  }
+
+  saveDraftComments(key: string, drafts: DraftComment[]): void {
+    this.writeJson(join(this.reviewDir, `${this.slug(key)}__drafts.json`), drafts);
+  }
+
+  private summaryOf(analysis: Analysis): PrSummary {
+    return {
+      additions: analysis.pr.additions,
+      deletions: analysis.pr.deletions,
+      changedFiles: analysis.pr.changedFiles,
+      headRef: analysis.pr.headRef,
+      baseRef: analysis.pr.baseRef,
+      reviewTotal: reviewItems(analysis).length,
+      narrativeStatus: analysis.narrativeStatus,
+    };
   }
 
   private touchRecent(entry: RecentEntry): void {
