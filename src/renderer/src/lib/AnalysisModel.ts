@@ -70,6 +70,11 @@ export class AnalysisModel {
     return this.narrative?.attention.filter((item) => item.symbolId === symbolId) ?? [];
   }
 
+  /** Attention items about a whole file rather than one of its functions. */
+  attentionForPath(path: string) {
+    return this.narrative?.attention.filter((item) => !item.symbolId && item.path === path) ?? [];
+  }
+
   line(symbol: CodeSymbol): number {
     return (symbol.head ?? symbol.base)?.startLine ?? 0;
   }

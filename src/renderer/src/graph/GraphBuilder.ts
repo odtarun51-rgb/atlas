@@ -1,4 +1,5 @@
-import { isTestPath } from "@shared/paths";
+import type { Narrative } from "@shared/narrative";
+import { isMarkdownPath, isTestPath } from "@shared/paths";
 import type { CallEdge, CodeSymbol, Delta } from "@shared/types";
 import type { AnalysisModel } from "../lib/AnalysisModel";
 import { changePreview, type PreviewLine } from "../lib/codePreview";
@@ -18,11 +19,29 @@ export interface GraphOptions {
 }
 
 export type SpecNodeKind = "symbol" | "class-group" | "file-group" | "file" | "dir" | "component" | "lane";
+export type ComponentEdgeKind = Narrative["componentEdges"][number]["kind"];
+
+/** Why a view has nothing to draw; the canvas offers a way out for each. */
+export enum EmptyReason {
+  NoFunctions = "no-functions",
+  NoFiles = "no-files",
+  NoComponents = "no-components",
+  NarrativePending = "narrative-pending",
+  NoNarrative = "no-narrative",
+}
 
 export interface FileChip {
   id: string;
   label: string;
   delta: Delta;
+  formattingOnly: boolean;
+  moved: boolean;
+}
+
+export interface ChangeCounts {
+  added: number;
+  modified: number;
+  removed: number;
 }
 
 export interface SpecNode {
@@ -40,6 +59,12 @@ export interface SpecNode {
   chips: FileChip[];
   /** Shown when "code" is on: lines from just above the symbol's first change. */
   codeLines: PreviewLine[];
+  formattingOnly: boolean;
+  movedFrom: string | null;
+  /** A file card for a Markdown document, which the inspector renders. */
+  markdown: boolean;
+  /** Changed functions under a folder, by kind of change (Package view). */
+  changeCounts: ChangeCounts;
 }
 
 export interface SpecEdge {
@@ -54,6 +79,8 @@ export interface SpecEdge {
   reference: boolean;
   /** The call edges this line stands for; a file or folder line groups several, architecture lines none. */
   callIds: string[];
+  /** What an architecture line carries, from Claude's explanation; null on code, file and folder lines. */
+  componentKind: ComponentEdgeKind | null;
 }
 
 export interface GraphSpec {
@@ -61,7 +88,7 @@ export interface GraphSpec {
   edges: SpecEdge[];
   /** Lanes are laid out as fixed columns instead of by ELK. */
   laneLayout: boolean;
-  empty: string | null;
+  empty: EmptyReason | null;
 }
 
 export class GraphBuilder {
@@ -149,7 +176,7 @@ export class GraphBuilder {
       nodes: this.parentsFirst([...nodes.values()]),
       edges,
       laneLayout: false,
-      empty: leaves.size === 0 ? "No functions match these filters. Try “With context” or “All”." : null,
+      empty: leaves.size === 0 ? EmptyReason.NoFunctions : null,
     };
   }
 
@@ -196,15 +223,19 @@ export class GraphBuilder {
         hero: false,
         reference: list.every((edge) => edge.kind === "reference"),
         callIds: list.map((edge) => edge.id),
+        componentKind: null,
       };
     });
 
-    return { nodes, edges, laneLayout: false, empty: nodes.length === 0 ? "Nothing matches these filters." : null };
+    return { nodes, edges, laneLayout: false, empty: nodes.length === 0 ? EmptyReason.NoFiles : null };
   }
 
   private architecture(options: GraphOptions): GraphSpec {
     const narrative = this.model.narrative;
-    if (!narrative) return { nodes: [], edges: [], laneLayout: true, empty: "The architecture view appears once Claude has explained the PR." };
+    if (!narrative) {
+      const empty = this.model.analysis.narrativeStatus === "pending" ? EmptyReason.NarrativePending : EmptyReason.NoNarrative;
+      return { nodes: [], edges: [], laneLayout: true, empty };
+    }
 
     let components = narrative.components.filter((component) => !options.hideTests || component.kind !== "test");
     if (options.isolateId && this.model.components.has(options.isolateId)) {
@@ -225,13 +256,9 @@ export class GraphBuilder {
       ...components.map((component) => {
         const node = this.blank(component.id, "component", `lane:${component.lane}`, component.label, component.kind);
         node.width = 250;
-        node.height = 96;
         node.delta = component.delta;
-        node.chips = component.symbolIds.slice(0, 4).map((id) => {
-          const symbol = this.model.symbols.get(id)!;
-          return { id, label: symbol.name, delta: symbol.delta };
-        });
-        node.height += node.chips.length * 22;
+        node.chips = component.symbolIds.slice(0, 4).map((id) => this.chip(this.model.symbols.get(id)!, this.model.symbols.get(id)!.name));
+        node.height = 70 + (node.chips.length > 0 ? 6 + node.chips.length * 24 : 0);
         return node;
       }),
     ];
@@ -247,8 +274,9 @@ export class GraphBuilder {
         hero: edge.hero,
         reference: false,
         callIds: [],
+        componentKind: edge.kind,
       }));
-    return { nodes, edges, laneLayout: true, empty: components.length === 0 ? "No components match these filters." : null };
+    return { nodes, edges, laneLayout: true, empty: components.length === 0 ? EmptyReason.NoComponents : null };
   }
 
   private symbolNode(symbol: CodeSymbol, parentId: string, showCode: boolean): SpecNode {
@@ -259,9 +287,11 @@ export class GraphBuilder {
     node.additions = symbol.additions;
     node.deletions = symbol.deletions;
     node.codeLines = codeLines;
+    node.formattingOnly = symbol.formattingOnly;
+    node.movedFrom = symbol.movedFrom;
     node.width = showCode ? 420 : 250;
     // The box shows up to visiblePreviewLines and scrolls for the rest.
-    node.height = 58 + (codeLines.length > 0 ? Math.min(codeLines.length, visiblePreviewLines) * 15 + 14 : 0);
+    node.height = 62 + (codeLines.length > 0 ? Math.min(codeLines.length, visiblePreviewLines) * 15 + 16 : 0);
     return node;
   }
 
@@ -285,12 +315,14 @@ export class GraphBuilder {
   private fileNode(path: string, symbols: CodeSymbol[]): SpecNode {
     const node = this.fileGroup(path);
     node.kind = "file";
-    node.width = 270;
+    node.width = 280;
+    node.markdown = isMarkdownPath(path);
     node.chips = symbols
       .filter((symbol) => symbol.kind !== "class")
       .slice(0, 10)
-      .map((symbol) => ({ id: symbol.id, label: this.model.label(symbol), delta: symbol.delta }));
-    node.height = 64 + node.chips.length * 22 + (symbols.length > 10 ? 20 : 0);
+      .map((symbol) => this.chip(symbol, this.model.label(symbol)));
+    const hasProgress = this.model.reviewIdsForPath(path).length > 0;
+    node.height = 60 + (node.chips.length > 0 ? 6 + node.chips.length * 24 : 0) + (symbols.length > 10 ? 20 : 0) + (hasProgress ? 22 : 0) + (node.markdown ? 22 : 0);
     if (symbols.length > 10) node.sublabel = `${node.sublabel} · ${symbols.length} symbols`;
     return node;
   }
@@ -299,9 +331,12 @@ export class GraphBuilder {
     const files = this.model.analysis.facts.files.filter((file) => this.dirOf(file.path) === dir);
     const paths = new Set([...symbols.map((symbol) => symbol.path), ...files.map((file) => file.path)]);
     const node = this.blank(`dir:${dir}`, "dir", null, dir || "(root)", `${paths.size} file${paths.size === 1 ? "" : "s"}`);
-    node.width = 260;
-    node.height = 78;
+    node.width = 270;
+    node.height = 100;
     node.delta = this.model.aggregateDelta([...files.map((file) => this.fileDelta(file.status)), ...symbols.map((symbol) => symbol.delta)]);
+    for (const symbol of this.model.changedSymbols) {
+      if (this.dirOf(symbol.path) === dir && symbol.delta !== "unchanged") node.changeCounts[symbol.delta] += 1;
+    }
     node.neighbour = files.length === 0;
     node.additions = files.reduce((sum, file) => sum + file.additions, 0);
     node.deletions = files.reduce((sum, file) => sum + file.deletions, 0);
@@ -319,7 +354,12 @@ export class GraphBuilder {
       hero: false,
       reference: edge.kind === "reference",
       callIds: [edge.id],
+      componentKind: null,
     };
+  }
+
+  private chip(symbol: CodeSymbol, label: string): FileChip {
+    return { id: symbol.id, label, delta: symbol.delta, formattingOnly: symbol.formattingOnly, moved: symbol.movedFrom !== null };
   }
 
   private edgeDelta(edges: CallEdge[]): Delta {
@@ -378,6 +418,10 @@ export class GraphBuilder {
       deletions: 0,
       chips: [],
       codeLines: [],
+      formattingOnly: false,
+      movedFrom: null,
+      markdown: false,
+      changeCounts: { added: 0, modified: 0, removed: 0 },
     };
   }
 }

@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider, useReactFlow } from "@xyflow/react";
-import type { Analysis, ChatTurn, PrUpdate, ProgressEvent, ReviewState, Settings, SettingsPatch } from "@shared/types";
+import type { Analysis, PrUpdate, ProgressEvent, ReviewState, Settings, SettingsPatch } from "@shared/types";
 import { isTestPath } from "@shared/paths";
 import { GraphBuilder, type GraphOptions, type Level, type Scope } from "../graph/GraphBuilder";
 import { AnalysisModel } from "../lib/AnalysisModel";
 import { GitHubLinks, WorkspaceContext, type WorkspaceApi } from "../lib/WorkspaceContext";
 import { Canvas, type FocusRequest } from "./Canvas";
-import { ChatPanel } from "./ChatPanel";
+import { ChatPanel, useChat } from "./ChatPanel";
 import { EdgePeek } from "./EdgePeek";
 import { FlowView } from "./FlowView";
 import { Inspector } from "./Inspector";
 import { OverlaysPanel } from "./OverlaysPanel";
-import { ChangesPanel, SearchPanel } from "./Panels";
+import { ChangesPanel, PanelId, panelMeta, panelShortcut, SearchPanel } from "./Panels";
 import { ResizeHandle, usePanelWidth } from "./ResizeHandle";
 
 type View = Level | "flows";
@@ -20,7 +20,19 @@ const railWidth = 52;
 const minCanvasWidth = 320;
 const collapseSidePanelBelow = 200;
 const reopenSidePanelAfter = 60;
-type PanelId = "changes" | "overlays" | "search" | "chat";
+
+enum RailMark {
+  Busy = "busy",
+  Failed = "failed",
+}
+
+interface RailStatus {
+  mark: RailMark | null;
+  count: string | null;
+  sub: string | null;
+}
+
+const quietRail: RailStatus = { mark: null, count: null, sub: null };
 
 interface Props {
   analysis: Analysis;
@@ -40,6 +52,12 @@ const views: { id: View; label: string; key: string }[] = [
   { id: "package", label: "Package", key: "3" },
   { id: "module", label: "Module", key: "4" },
   { id: "flows", label: "Flows", key: "5" },
+];
+
+const scopeOptions: { value: Scope; label: string }[] = [
+  { value: "changed", label: "Changed" },
+  { value: "context", label: "With context" },
+  { value: "all", label: "All" },
 ];
 
 export function Workspace(props: Props) {
@@ -65,8 +83,8 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
   const [isolateId, setIsolateId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [highlight, setHighlightState] = useState<string[]>([]);
-  const [panel, setPanel] = useState<PanelId | null>("changes");
-  const lastPanel = useRef<PanelId>("changes");
+  const [panel, setPanel] = useState<PanelId | null>(PanelId.Changes);
+  const lastPanel = useRef<PanelId>(PanelId.Changes);
   useEffect(() => {
     if (panel) lastPanel.current = panel;
   }, [panel]);
@@ -76,7 +94,7 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
   const [focus, setFocus] = useState<FocusRequest | null>(null);
   const [review, setReview] = useState<ReviewState>({ viewed: [], changedSinceViewed: [], githubSync: { ok: true, message: null, syncedAt: null } });
   const [update, setUpdate] = useState<PrUpdate | null>(null);
-  const [chat, setChat] = useState<ChatTurn[]>([]);
+  const chat = useChat(analysis.key, setHighlightState);
   const [cursor, setCursor] = useState(-1);
   // Each panel may grow until the canvas would drop below its minimum width.
   const [, setWindowWidth] = useState(window.innerWidth);
@@ -321,8 +339,7 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
         return followEdge(edgeCursor);
       }
       if (event.ctrlKey) {
-        const panels: Record<string, PanelId> = { g: "changes", d: "overlays", f: "search", k: "chat" };
-        const chosen = panels[event.key.toLowerCase()];
+        const chosen = Object.values(PanelId).find((id) => panelMeta[id].key === event.key.toLowerCase());
         if (chosen) {
           event.preventDefault();
           setPanel((current) => (current === chosen ? null : chosen));
@@ -380,7 +397,7 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
           break;
         case "/":
           event.preventDefault();
-          setPanel("search");
+          setPanel(PanelId.Search);
           break;
         case "=":
         case "+":
@@ -410,10 +427,40 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
     [model, selectedIds, highlight, review, reveal, toggleViewed, isolate, github],
   );
 
+  const scopeCounts: Record<Scope, number> = useMemo(() => {
+    const count = (value: Scope) => builder.selectedLeaves({ level: "code", scope: value, showCode: false, hideTests, isolateId: null }).size;
+    return { changed: count("changed"), context: count("context"), all: count("all") };
+  }, [builder, hideTests]);
+  const testCount = useMemo(() => [...model.symbols.values()].filter((symbol) => symbol.kind !== "class" && isTestPath(symbol.path)).length, [model]);
+  // The j/k stepper's place and viewed progress, over the same list it steps through.
+  const stepper = useMemo(() => {
+    const list = model.changedSymbols.filter((symbol) => !(hideTests && isTestPath(symbol.path)));
+    const viewedIds = new Set(review.viewed);
+    const current = cursor >= 0 ? list.indexOf(model.changedSymbols[cursor]) : -1;
+    return { total: list.length, current, viewed: list.filter((symbol) => viewedIds.has(symbol.id)).length };
+  }, [model, hideTests, review, cursor]);
+
   const primary = selectedIds.at(-1) ?? null;
   const latest = progress.filter((event) => event.key === analysis.key).at(-1);
   const narrative = analysis.narrative;
   const walkStep = walkIndex !== null ? narrative?.walkthrough[walkIndex] : null;
+  const closePanel = () => setPanel(null);
+  const incomingCount = incoming?.commits.length ?? 0;
+  const railStatus: Record<PanelId, RailStatus> = {
+    [PanelId.Changes]: refreshing
+      ? { mark: RailMark.Busy, count: null, sub: "Pulling new commits…" }
+      : incoming
+        ? { mark: null, count: incomingCount ? String(incomingCount) : "↓", sub: incoming.forcePushed ? "Force-pushed" : `${incomingCount} new commit${incomingCount === 1 ? "" : "s"}` }
+        : quietRail,
+    [PanelId.Overlays]:
+      analysis.narrativeStatus === "pending"
+        ? { mark: RailMark.Busy, count: null, sub: "Claude is explaining…" }
+        : analysis.narrativeStatus === "failed"
+          ? { mark: RailMark.Failed, count: null, sub: "Explanation failed" }
+          : quietRail,
+    [PanelId.Search]: quietRail,
+    [PanelId.Chat]: chat.pending ? { mark: RailMark.Busy, count: null, sub: "Thinking…" } : quietRail,
+  };
 
   return (
     <WorkspaceContext.Provider value={api}>
@@ -471,25 +518,36 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
 
         <div className="workspace-body">
           <nav className="rail">
-            {(
-              [
-                ["changes", "⑂", "Changes", "^G"],
-                ["overlays", "◈", "AI overlays", "^D"],
-                ["search", "⌕", "Search", "^F"],
-                ["chat", "✦", "Ask", "^K"],
-              ] as const
-            ).map(([id, icon, label, shortcut]) => (
-              <button key={id} className={`rail-btn ${panel === id ? "active" : ""}`} title={`${label} (${shortcut})`} onClick={() => setPanel(panel === id ? null : id)}>
-                <span className="rail-icon">{icon}</span>
-                {id === "changes" && incoming && <span className="rail-badge">{incoming.commits.length || "↓"}</span>}
-                <span className="rail-key">{shortcut}</span>
-              </button>
-            ))}
+            {Object.values(PanelId).map((id) => {
+              const { label, icon } = panelMeta[id];
+              const shortcut = panelShortcut(id);
+              const { mark, count, sub } = railStatus[id];
+              return (
+                <button
+                  key={id}
+                  className={`rail-btn ${panel === id ? "active" : ""}`}
+                  aria-label={`${label} (${shortcut})${sub ? `, ${sub}` : ""}`}
+                  onClick={() => setPanel(panel === id ? null : id)}
+                >
+                  <span className="rail-icon">
+                    {icon}
+                    {mark === RailMark.Busy && <span className="spinner rail-spin" />}
+                    {mark === RailMark.Failed && <span className="rail-dot failed" />}
+                  </span>
+                  {count && <span className="rail-count">{count}</span>}
+                  <span className="rail-tip">
+                    {label}
+                    {sub && <span className="tip-sub">· {sub}</span>}
+                    <span className="kbd">{shortcut}</span>
+                  </span>
+                </button>
+              );
+            })}
           </nav>
 
           {panel && (
             <aside className="side-panel" style={{ width: sidePanel.width }}>
-              {panel === "changes" && (
+              {panel === PanelId.Changes && (
                 <ChangesPanel
                   cursor={cursor}
                   onStep={stepChange}
@@ -498,12 +556,13 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
                   refreshError={refreshError}
                   onPull={onReanalyze}
                   hideTests={hideTests}
-                  onShowTests={() => setHideTests(false)}
+                  onToggleTests={() => setHideTests(!hideTests)}
+                  onClose={closePanel}
                 />
               )}
-              {panel === "overlays" && <OverlaysPanel walkIndex={walkIndex} onPlay={playStep} onRetry={() => void window.atlas.regenerateNarrative(analysis.key)} />}
-              {panel === "search" && <SearchPanel />}
-              {panel === "chat" && <ChatPanel turns={chat} onTurns={setChat} />}
+              {panel === PanelId.Overlays && <OverlaysPanel walkIndex={walkIndex} onPlay={playStep} onRetry={() => void window.atlas.regenerateNarrative(analysis.key)} onClose={closePanel} />}
+              {panel === PanelId.Search && <SearchPanel onClose={closePanel} />}
+              {panel === PanelId.Chat && <ChatPanel chat={chat} onClose={closePanel} />}
             </aside>
           )}
           {panel ? (
@@ -527,59 +586,76 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
 
           <main className="stage">
             <div className="toolbar">
-              <div className="toolbar-group">
-                <button className="icon-btn" onClick={() => navigateHistory(-1)} title="Back (⌘[)">
-                  ←
+              <div className="tgroup">
+                <button className="tb-icon" onClick={() => navigateHistory(-1)} title="Back (⌘[)">
+                  ‹
                 </button>
-                <button className="icon-btn" onClick={() => navigateHistory(1)} title="Forward (⌘])">
-                  →
+                <button className="tb-icon" onClick={() => navigateHistory(1)} title="Forward (⌘])">
+                  ›
                 </button>
               </div>
-              <div className="segmented">
+              <div className="tgroup seg">
                 {views.map((candidate) => (
-                  <button key={candidate.id} className={view === candidate.id ? "active" : ""} onClick={() => setView(candidate.id)} title={`${candidate.label} (${candidate.key})`}>
+                  <button key={candidate.id} className={view === candidate.id ? "on" : ""} onClick={() => setView(candidate.id)} title={`${candidate.label} (${candidate.key})`}>
                     {candidate.label}
+                    <span className="seg-key">{candidate.key}</span>
                   </button>
                 ))}
               </div>
               {view !== "flows" && (
                 <>
-                  <div className="toolbar-group">
-                    <button className="icon-btn" onClick={() => void flow.zoomOut({ duration: 150 })} title="Zoom out (−)">
-                      −
-                    </button>
-                    <button className="icon-btn" onClick={() => void flow.fitView({ duration: 250, padding: 0.12 })} title="Fit">
-                      ⤢
-                    </button>
-                    <button className="icon-btn" onClick={() => void flow.zoomIn({ duration: 150 })} title="Zoom in (+)">
-                      +
-                    </button>
-                  </div>
-                  <div className="segmented">
-                    {(
-                      [
-                        ["changed", "Changed"],
-                        ["context", "With context"],
-                        ["all", "All"],
-                      ] as const
-                    ).map(([value, label]) => (
-                      <button key={value} className={scope === value && !isolateId ? "active" : ""} onClick={() => { setIsolateId(null); setScope(value); }}>
+                  <div className="tgroup seg">
+                    <span className="tgroup-label">Show</span>
+                    {scopeOptions.map(({ value, label }) => (
+                      <button
+                        key={value}
+                        className={scope === value && !isolateId ? "on" : ""}
+                        onClick={() => {
+                          setIsolateId(null);
+                          setScope(value);
+                        }}
+                        title={view === "architecture" ? undefined : `${scopeCounts[value]} functions`}
+                      >
                         {label}
+                        {view !== "architecture" && <span className="seg-count">{scopeCounts[value]}</span>}
                       </button>
                     ))}
                   </div>
-                  <div className="toolbar-group toggles">
+                  <div className="tgroup">
                     {view === "code" && (
-                      <label className="toggle small">
-                        <input type="checkbox" checked={showCode} onChange={(event) => setShowCode(event.target.checked)} /> code
-                      </label>
+                      <button className={`switch${showCode ? " on" : ""}`} role="switch" aria-checked={showCode} onClick={() => setShowCode(!showCode)} title="Show code inside cards (c)">
+                        <span className="switch-track" />
+                        Code
+                      </button>
                     )}
-                    <label className="toggle small">
-                      <input type="checkbox" checked={hideTests} onChange={(event) => setHideTests(event.target.checked)} /> hide tests
-                    </label>
+                    <button className={`switch${hideTests ? " on" : ""}`} role="switch" aria-checked={hideTests} onClick={() => setHideTests(!hideTests)} title={`${testCount} test functions`}>
+                      <span className="switch-track" />
+                      Hide tests
+                      <span className="seg-count">{testCount}</span>
+                    </button>
                   </div>
                 </>
               )}
+              <span className="spacer" />
+              <div className="tgroup tb-stepper">
+                <button className="tb-icon" onClick={() => stepChange(-1)} title="Previous change (k)">
+                  ↑
+                </button>
+                <div className="step-mid">
+                  <div className="step-top">
+                    <span>
+                      Change <b>{stepper.current >= 0 ? stepper.current + 1 : "–"}</b> of {stepper.total}
+                    </span>
+                    <span className="muted">{stepper.viewed} viewed</span>
+                  </div>
+                  <div className="step-bar">
+                    <span style={{ width: `${stepper.total ? (stepper.viewed / stepper.total) * 100 : 0}%` }} />
+                  </div>
+                </div>
+                <button className="tb-icon" onClick={() => stepChange(1)} title="Next change (j)">
+                  ↓
+                </button>
+              </div>
             </div>
 
             {edgeCursor &&
@@ -598,20 +674,27 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
 
             {isolateId && (
               <div className="isolate-banner">
-                Isolated: <strong>{model.symbols.get(isolateId)?.name ?? model.components.get(isolateId)?.label ?? isolateId}</strong> and what it touches
-                {findingUsages && (
-                  <span className="muted small">
-                    <span className="spinner" /> Finding where it's used across the repo…
-                  </span>
-                )}
-                <button className="link small" onClick={() => setIsolateId(null)}>
-                  Stop isolating (esc)
+                <span className="isolate-ring" />
+                <span>
+                  Isolated <b className="mono">{model.symbols.get(isolateId)?.name ?? model.components.get(isolateId)?.label ?? isolateId}</b> and what it touches
+                </span>
+                <span className="isolate-meta">
+                  {spec.nodes.filter((node) => node.kind === "symbol" || node.kind === "component" || node.kind === "file").length} shown
+                  {findingUsages && (
+                    <>
+                      {" · "}
+                      <span className="spinner" /> Finding where it's used across the repo…
+                    </>
+                  )}
+                </span>
+                <button className="btn small" onClick={() => setIsolateId(null)}>
+                  Stop isolating <span className="kbd">esc</span>
                 </button>
               </div>
             )}
 
             {view === "flows" ? (
-              <FlowView flowId={flowId} stepId={flowStepId} onFlowChange={setFlowId} onStepChange={setFlowStepId} />
+              <FlowView flowId={flowId} stepId={flowStepId} onFlowChange={setFlowId} onStepChange={setFlowStepId} onOpenCode={() => setView("code")} />
             ) : (
               <Canvas
                 spec={spec}
@@ -633,33 +716,56 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
                   setSelectedIds([]);
                   setHighlightState([]);
                 }}
+                emptyActions={{
+                  onScope: (value) => {
+                    setIsolateId(null);
+                    setScope(value);
+                  },
+                  onShowTests: hideTests ? () => setHideTests(false) : null,
+                  onOpenCode: () => setView("code"),
+                  onOpenFlows: () => setView("flows"),
+                }}
               />
             )}
 
             {walkStep && narrative && (
               <div className="walk-bar">
-                <button className="icon-btn" onClick={() => playStep(Math.max((walkIndex ?? 0) - 1, 0))} disabled={walkIndex === 0}>
-                  ‹
-                </button>
+                <span className="walk-num">{(walkIndex ?? 0) + 1}</span>
                 <div className="walk-text">
                   <div className="walk-heading">{walkStep.heading}</div>
-                  <div className="walk-body">{walkStep.body}</div>
+                  <div className="walk-desc">{walkStep.body}</div>
+                  <div className="walk-dots">
+                    {narrative.walkthrough.map((step, index) => (
+                      <i key={step.id} className={index <= (walkIndex ?? 0) ? "on" : ""} />
+                    ))}
+                  </div>
                 </div>
-                <span className="muted small">
-                  {(walkIndex ?? 0) + 1}/{narrative.walkthrough.length}
-                </span>
-                <button className="icon-btn" onClick={() => playStep(Math.min((walkIndex ?? 0) + 1, narrative.walkthrough.length - 1))} disabled={walkIndex === narrative.walkthrough.length - 1}>
-                  ›
-                </button>
-                <button
-                  className="icon-btn"
-                  onClick={() => {
-                    setWalkIndex(null);
-                    setHighlightState([]);
-                  }}
-                >
-                  ×
-                </button>
+                <div className="walk-ctl">
+                  <button className="icon-btn" onClick={() => playStep(Math.max((walkIndex ?? 0) - 1, 0))} disabled={walkIndex === 0} title="Previous (←)">
+                    ‹
+                  </button>
+                  <span className="muted tiny">
+                    {(walkIndex ?? 0) + 1}/{narrative.walkthrough.length}
+                  </span>
+                  <button
+                    className="icon-btn"
+                    onClick={() => playStep(Math.min((walkIndex ?? 0) + 1, narrative.walkthrough.length - 1))}
+                    disabled={walkIndex === narrative.walkthrough.length - 1}
+                    title="Next (→)"
+                  >
+                    ›
+                  </button>
+                  <button
+                    className="icon-btn"
+                    onClick={() => {
+                      setWalkIndex(null);
+                      setHighlightState([]);
+                    }}
+                    title="Close (esc)"
+                  >
+                    ×
+                  </button>
+                </div>
               </div>
             )}
 
@@ -669,7 +775,14 @@ function WorkspaceInner({ analysis, settings, progress, onHome, refreshing, refr
           {primary && view !== "flows" && (
             <>
               <ResizeHandle edge="left" width={inspector.width} onResize={inspector.setWidth} onReset={inspector.reset} />
-              <Inspector id={primary} width={inspector.width} onClose={() => setSelectedIds([])} />
+              <Inspector
+                id={primary}
+                width={inspector.width}
+                onClose={() => setSelectedIds([])}
+                onStep={stepChange}
+                hideTests={hideTests}
+                isolateId={isolateId}
+              />
             </>
           )}
         </div>

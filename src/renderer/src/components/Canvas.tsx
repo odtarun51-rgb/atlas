@@ -1,27 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Background,
-  BackgroundVariant,
-  MarkerType,
-  MiniMap,
-  Panel,
-  ReactFlow,
-  useReactFlow,
-  type Edge,
-} from "@xyflow/react";
+import { Background, BackgroundVariant, MiniMap, Panel, ReactFlow, useReactFlow, useStore, ViewportPortal } from "@xyflow/react";
 import { toPng } from "html-to-image";
 import type { Delta } from "@shared/types";
 import { ElkLayouter, type PositionedNode } from "../graph/ElkLayouter";
-import type { GraphSpec, SpecNodeKind } from "../graph/GraphBuilder";
+import { EmptyReason, type GraphSpec, type Scope, type SpecNodeKind } from "../graph/GraphBuilder";
 import { LegendFilter, type LegendKind } from "../graph/LegendFilter";
 import { useWorkspace } from "../lib/WorkspaceContext";
 import { CallPeek } from "./CallPeek";
 import { NodePeek } from "./EdgePeek";
+import { ArrowMarkers, arrowId, EdgeRouter, edgeTypes, lineDash, LineStyle, type AtlasEdge, type Box } from "./Edges";
 import { nodeTypeFor, nodeTypes, type AtlasNode } from "./Nodes";
+import type { AttentionItem } from "./Panels";
 
 export interface FocusRequest {
   ids: string[];
   nonce: number;
+}
+
+/** Ways out of an empty or failed diagram. */
+export interface EmptyActions {
+  onScope: (scope: Scope) => void;
+  /** Null while tests are already shown. */
+  onShowTests: (() => void) | null;
+  onOpenCode: () => void;
+  onOpenFlows: () => void;
 }
 
 interface Props {
@@ -33,6 +35,7 @@ interface Props {
   onClear: () => void;
   /** The line ⌘→ / ⌘← has picked; Enter follows it. */
   edgeCursor: { edgeId: string; targetId: string; position: string } | null;
+  emptyActions: EmptyActions;
 }
 
 /**
@@ -63,14 +66,13 @@ function boundsOf(
   return { x: (minX + maxX) / 2 - width / 2, y: (minY + maxY) / 2 - height / 2, width, height };
 }
 
-export const deltaColors: Record<Delta, string> = {
-  added: "#2ea043",
-  modified: "#d29922",
-  removed: "#f85149",
-  unchanged: "#8b8f98",
-};
-
 const layouter = new ElkLayouter();
+const router = new EdgeRouter();
+
+// Manual z-order: frames at the back, lines over the frames, cards over the lines.
+const zIndexFor: Record<SpecNodeKind, number> = { lane: 0, "file-group": 0, "class-group": 1, symbol: 3, file: 3, dir: 3, component: 3 };
+const edgeZ = 2;
+const frameKinds: ReadonlySet<SpecNodeKind> = new Set(["lane", "file-group", "class-group"]);
 
 const nodePeekDelayMs = 2000;
 const kindsWithoutPeek: ReadonlySet<SpecNodeKind> = new Set(["lane", "dir"]);
@@ -83,11 +85,13 @@ const legendItems: { kind: LegendKind; label: string }[] = [
   { kind: "neighbour", label: "outside PR" },
 ];
 
-export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, edgeCursor }: Props) {
+export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, edgeCursor, emptyActions }: Props) {
   const { selectedIds, highlightIds, review, model } = useWorkspace();
-  const flow = useReactFlow<AtlasNode, Edge>();
+  const flow = useReactFlow<AtlasNode, AtlasEdge>();
   const [positioned, setPositioned] = useState<PositionedNode[]>([]);
   const [layoutError, setLayoutError] = useState<string | null>(null);
+  const [layoutAttempt, setLayoutAttempt] = useState(0);
+  const legendCounts = useMemo(() => LegendFilter.count(spec), [spec]);
   const [legendOff, setLegendOff] = useState<ReadonlySet<LegendKind>>(new Set());
   const hidden = useMemo(() => new LegendFilter(legendOff).hide(spec), [legendOff, spec]);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -107,7 +111,7 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
     };
   }, []);
 
-  const trackEdge = (event: React.MouseEvent, edge: Edge) => {
+  const trackEdge = (event: React.MouseEvent, edge: AtlasEdge) => {
     const box = canvasRef.current?.getBoundingClientRect();
     if (!box) return;
     setCommandHeld(event.metaKey);
@@ -185,7 +189,7 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
     return () => {
       cancelled = true;
     };
-  }, [spec, fitTo]);
+  }, [spec, fitTo, layoutAttempt]);
 
   useEffect(() => {
     if (!focus || focus.ids.length === 0) return;
@@ -260,23 +264,34 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
   }, [active, chipFocus, spec]);
 
   const viewed = useMemo(() => new Set(review.viewed), [review]);
+  const stale = useMemo(() => new Set(review.changedSinceViewed), [review]);
 
-  // Absolute boxes, so edges between cards stacked in one column can leave from the bottom instead of looping round.
+  const attention = useMemo(() => {
+    const byNode = new Map<string, AttentionItem[]>();
+    for (const item of model.narrative?.attention ?? []) {
+      const nodeId = item.symbolId ?? (item.path ? `file:${item.path}` : null);
+      if (nodeId) byNode.set(nodeId, [...(byNode.get(nodeId) ?? []), item]);
+    }
+    return byNode;
+  }, [model]);
+
+  // Absolute boxes: the router spreads line ends along card sides and bends lines between cards in one column.
   const boxes = useMemo(() => {
     const byId = new Map(positioned.map((placed) => [placed.spec.id, placed]));
-    const absolute = new Map<string, { x: number; y: number; width: number }>();
-    const resolve = (placed: PositionedNode): { x: number; y: number; width: number } => {
+    const absolute = new Map<string, Box>();
+    const resolve = (placed: PositionedNode): Box => {
       const cached = absolute.get(placed.spec.id);
       if (cached) return cached;
       const parent = placed.spec.parentId ? byId.get(placed.spec.parentId) : undefined;
       const origin = parent ? resolve(parent) : { x: 0, y: 0 };
-      const box = { x: origin.x + placed.x, y: origin.y + placed.y, width: placed.width };
+      const box = { x: origin.x + placed.x, y: origin.y + placed.y, width: placed.width, height: placed.height };
       absolute.set(placed.spec.id, box);
       return box;
     };
     positioned.forEach(resolve);
     return absolute;
   }, [positioned]);
+  const routes = useMemo(() => router.route(spec.edges, boxes), [spec, boxes]);
 
   const nodes: AtlasNode[] = useMemo(
     () =>
@@ -293,54 +308,60 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
         // Draggable nodes block panning, and frames cover most of the canvas, so nothing drags.
         draggable: false,
         selectable: placed.spec.kind !== "lane",
-        zIndex: placed.spec.kind === "lane" || placed.spec.kind === "file-group" ? 0 : placed.spec.kind === "class-group" ? 1 : 2,
+        zIndex: zIndexFor[placed.spec.kind],
         data: {
           spec: placed.spec,
           selected: selectedNodeIds.has(placed.spec.id),
           selectedChips: placed.spec.chips.filter((chip) => chipFocus.chips.has(chip.id)).map((chip) => chip.id),
+          viewedChips: placed.spec.chips.filter((chip) => viewed.has(chip.id)).map((chip) => chip.id),
           highlighted: highlightIds.has(placed.spec.id) || edgeCursor?.targetId === placed.spec.id,
           dimmed: connected !== null && !connected.has(placed.spec.id),
-          viewed: viewed.has(placed.spec.id),
+          viewed: placed.spec.kind === "symbol" && viewed.has(placed.spec.id),
+          stale: stale.has(placed.spec.id),
+          attention: attention.get(placed.spec.id) ?? [],
+          progress: placed.spec.kind === "file" ? progressOf(model.reviewIdsForPath(placed.spec.id.slice(5)), viewed) : null,
         },
       })),
-    [positioned, selectedNodeIds, highlightIds, connected, viewed, chipFocus, edgeCursor, hidden],
+    [positioned, selectedNodeIds, highlightIds, connected, viewed, stale, attention, model, chipFocus, edgeCursor, hidden],
   );
 
-  const edges: Edge[] = useMemo(
+  const edges: AtlasEdge[] = useMemo(
     () =>
-      spec.edges.map((edge) => {
+      spec.edges.flatMap((edge) => {
+        const route = routes.get(edge.id);
+        if (!route) return [];
         const picked = edgeCursor?.edgeId === edge.id;
         const touches = picked || active.has(edge.source) || active.has(edge.target) || chipFocus.edgePairs.has(`${edge.source}->${edge.target}`);
         const anyFocus = active.size > 0 || chipFocus.nodes.size > 0;
-        const color = edge.dangling ? deltaColors.removed : deltaColors[edge.delta];
-        const from = boxes.get(edge.source);
-        const to = boxes.get(edge.target);
-        const sameColumn = from && to && Math.abs(from.x + from.width / 2 - (to.x + to.width / 2)) < Math.min(from.width, to.width) / 2;
-        const handles = sameColumn ? (to.y > from.y ? { sourceHandle: "down", targetHandle: "from-above" } : { sourceHandle: "up", targetHandle: "from-below" }) : {};
-        return {
+        const color: Delta = edge.dangling ? "removed" : edge.delta;
+        const lineStyle = edge.delta === "removed" || edge.dangling ? LineStyle.Dashed : edge.reference ? LineStyle.Reference : LineStyle.Solid;
+        // While a line is picked with ⌘→/⌘←, it's the only one with a moving dot.
+        const moving = edgeCursor ? picked : edge.hero || (touches && anyFocus);
+        const atlasEdge: AtlasEdge = {
           id: edge.id,
           source: edge.source,
           target: edge.target,
-          ...handles,
+          type: "atlas",
           hidden: hidden.edges.has(edge.id),
-          // While a line is picked with ⌘→/⌘←, it's the only one that moves.
-          animated: edgeCursor ? picked : edge.hero || (touches && anyFocus),
-          label: picked ? `${edgeCursor.position} · Enter to follow` : edge.label || undefined,
-          zIndex: picked ? 1001 : 1000,
-          className: `atlas-edge delta-${edge.delta}${edge.dangling ? " dangling" : ""}${picked ? " picked" : ""}`,
-          markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
-          style: {
-            stroke: color,
-            strokeWidth: picked ? 4.5 : edge.hero || touches ? 2.4 : 1.4,
-            strokeDasharray: edge.delta === "removed" || edge.dangling ? "6 4" : edge.reference ? "9 3 2 3" : undefined,
+          zIndex: edgeZ,
+          markerEnd: arrowId(color),
+          interactionWidth: 14,
+          data: {
+            route,
+            color,
+            lineStyle,
+            strokeWidth: picked ? 4 : edge.hero || (touches && anyFocus) ? 2.4 : color === "unchanged" ? 1.3 : 1.7,
             // A picked line stands alone: every other line nearly disappears until Enter or Esc.
-            opacity: edgeCursor ? (picked ? 1 : 0.07) : anyFocus && !touches ? 0.18 : 1,
+            opacity: edgeCursor ? (picked ? 1 : 0.07) : anyFocus && !touches ? 0.14 : 1,
+            dotSeconds: moving ? (edge.hero && !picked ? 2.4 : 1.8) : null,
+            picked,
+            label: picked ? `${edgeCursor.position} · Enter to follow` : edge.label,
+            tag: edge.componentKind && edge.componentKind !== "call" ? edge.componentKind : null,
           },
-          labelStyle: { fill: color, fontSize: 11, fontWeight: 600 },
-          labelBgStyle: { fill: "var(--panel)" },
         };
+        return [atlasEdge];
       }),
-    [spec, active, boxes, chipFocus, edgeCursor, hidden],
+    [spec, routes, active, chipFocus, edgeCursor, hidden],
   );
 
   /** The first selected node's name, safe for a file name; a function row in Module view counts too. */
@@ -376,6 +397,8 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        zIndexMode="manual"
         minZoom={0.05}
         maxZoom={2.5}
         panOnDrag
@@ -401,32 +424,68 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
         onEdgeMouseLeave={() => setHoveredEdge(null)}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--grid)" />
-        <MiniMap
-          pannable
-          zoomable
-          className="minimap"
-          nodeColor={(node) => {
-            const { spec: nodeSpec } = node.data as AtlasNode["data"];
-            return nodeSpec.kind === "lane" || nodeSpec.kind === "file-group" || nodeSpec.kind === "class-group" ? "transparent" : deltaColors[nodeSpec.delta];
-          }}
-          nodeStrokeWidth={0}
-          bgColor="var(--panel)"
-        />
-        <Panel position="bottom-left" className="legend">
-          {legendItems.map(({ kind, label }) => (
-            <button
-              key={kind}
-              className={`legend-item ${kind}${legendOff.has(kind) ? " off" : ""}`}
-              aria-pressed={!legendOff.has(kind)}
-              title={legendOff.has(kind) ? `Show ${label} lines` : `Hide ${label} lines`}
-              onClick={() => toggleLegend(kind)}
-            >
-              {label}
+        <ViewportPortal>
+          <ArrowMarkers />
+        </ViewportPortal>
+        {!spec.empty && (
+          <Panel position="bottom-left" className="legend">
+            {legendItems.map(({ kind, label }) => (
+              <button
+                key={kind}
+                className={`legend-item${legendOff.has(kind) ? " off" : ""}`}
+                aria-pressed={!legendOff.has(kind)}
+                title={legendOff.has(kind) ? `Show ${label} lines` : `Hide ${label} lines`}
+                onClick={() => toggleLegend(kind)}
+              >
+                <LegendSwatch kind={kind} />
+                <span className="legend-label">{label}</span>
+                <span className="legend-count">{legendCounts[kind]}</span>
+              </button>
+            ))}
+            {!spec.laneLayout && (
+              <>
+                <span className="legend-sep" />
+                {lineKeys.map(({ style, color, label }) => (
+                  <span key={style} className="legend-key">
+                    <svg width={22} height={8} aria-hidden>
+                      <path d="M1,4 H21" className={`edge-line k-${color}`} style={{ strokeWidth: 1.6, strokeDasharray: lineDash[style] }} />
+                    </svg>
+                    {label}
+                  </span>
+                ))}
+              </>
+            )}
+          </Panel>
+        )}
+        <Panel position="bottom-right" className="mapbox">
+          <MiniMap<AtlasNode>
+            pannable
+            zoomable
+            style={{ width: 212, height: 124 }}
+            nodeClassName={(node) =>
+              frameKinds.has(node.data.spec.kind)
+                ? "mm-frame"
+                : `mm-node k-${node.data.spec.neighbour ? "neighbour" : node.data.spec.delta}${node.data.dimmed ? " dim" : ""}`
+            }
+            nodeBorderRadius={2}
+            bgColor="var(--canvas)"
+            maskColor="var(--minimap-mask)"
+          />
+          <div className="map-foot">
+            <button className="map-btn" onClick={() => void flow.zoomOut({ duration: 150 })} title="Zoom out (−)">
+              −
             </button>
-          ))}
-          <button className="btn ghost small" onClick={() => void exportPng()}>
-            Export PNG
-          </button>
+            <ZoomReadout />
+            <button className="map-btn" onClick={() => void flow.zoomIn({ duration: 150 })} title="Zoom in (+)">
+              +
+            </button>
+            <button className="map-btn" onClick={() => void flow.fitView({ duration: 250, padding: 0.12 })} title="Fit">
+              ⤢
+            </button>
+            <button className="btn ghost small" onClick={() => void exportPng()} title="Save what's on screen as a PNG">
+              ⤓ PNG
+            </button>
+          </div>
         </Panel>
       </ReactFlow>
       {hoveredEdge && peekCallIds.length > 0 && (
@@ -447,8 +506,145 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
           height={canvasRef.current?.clientHeight ?? 0}
         />
       )}
-      {spec.empty && <div className="canvas-empty">{spec.empty}</div>}
-      {layoutError && <div className="canvas-empty">Layout failed: {layoutError}</div>}
+      {layoutError ? (
+        <EmptyCard
+          icon="!"
+          error
+          title="The diagram couldn't be laid out"
+          body="The map's data is fine; only the layout step failed."
+          detail={`Layout failed: ${layoutError}`}
+        >
+          <button className="btn small primary" onClick={() => setLayoutAttempt((attempt) => attempt + 1)}>
+            Try again
+          </button>
+          {(model.narrative?.flows.length ?? 0) > 0 && (
+            <button className="btn small ghost" onClick={emptyActions.onOpenFlows}>
+              Open Flows
+            </button>
+          )}
+        </EmptyCard>
+      ) : (
+        spec.empty && <EmptyState reason={spec.empty} actions={emptyActions} />
+      )}
     </div>
   );
+}
+
+function progressOf(ids: string[], viewed: ReadonlySet<string>): { done: number; total: number } {
+  return { done: ids.filter((id) => viewed.has(id)).length, total: ids.length };
+}
+
+const lineKeys: { style: LineStyle; color: Delta; label: string }[] = [
+  { style: LineStyle.Solid, color: "unchanged", label: "call" },
+  { style: LineStyle.Reference, color: "unchanged", label: "reference" },
+  { style: LineStyle.Dashed, color: "removed", label: "removed or dangling" },
+];
+
+function LegendSwatch({ kind }: { kind: LegendKind }) {
+  if (kind === "neighbour") {
+    return (
+      <svg width={18} height={12} aria-hidden>
+        <rect x={1} y={1.5} width={16} height={9} rx={2.5} className="legend-neighbour" />
+      </svg>
+    );
+  }
+  return (
+    <svg width={20} height={8} aria-hidden>
+      <path d="M1,4 H16" className={`edge-line k-${kind}`} style={{ strokeWidth: 2, strokeDasharray: kind === "removed" ? lineDash[LineStyle.Dashed] : undefined }} />
+      <path d="M15,1 L19,4 L15,7 z" className={`edge-arrow k-${kind}`} />
+    </svg>
+  );
+}
+
+/** Its own component so only the percentage re-renders while panning and zooming. */
+function ZoomReadout() {
+  const zoom = useStore((state) => state.transform[2]);
+  return <span className="map-zoom">{Math.round(zoom * 100)}%</span>;
+}
+
+function EmptyCard({
+  icon,
+  title,
+  body,
+  detail,
+  error,
+  children,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  body: string;
+  detail?: string;
+  error?: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="canvas-empty">
+      <div className={`empty-card${error ? " error" : ""}`}>
+        <div className="empty-icon">{icon}</div>
+        <h3>{title}</h3>
+        <p>{body}</p>
+        {detail && <pre>{detail}</pre>}
+        {children && <div className="empty-actions">{children}</div>}
+      </div>
+    </div>
+  );
+}
+
+function EmptyState({ reason, actions }: { reason: EmptyReason; actions: EmptyActions }) {
+  const openCode = (
+    <button className="btn small primary" onClick={actions.onOpenCode}>
+      Open Code view
+    </button>
+  );
+  const widen = (
+    <>
+      <button className="btn small primary" onClick={() => actions.onScope("context")}>
+        With context
+      </button>
+      <button className="btn small" onClick={() => actions.onScope("all")}>
+        All
+      </button>
+      {actions.onShowTests && (
+        <button className="btn small ghost" onClick={actions.onShowTests}>
+          Show tests
+        </button>
+      )}
+    </>
+  );
+  switch (reason) {
+    case EmptyReason.NoFunctions:
+      return (
+        <EmptyCard icon="∅" title="No functions match these filters" body="Every changed function is hidden by the current scope or test filter.">
+          {widen}
+        </EmptyCard>
+      );
+    case EmptyReason.NoFiles:
+      return (
+        <EmptyCard icon="∅" title="Nothing matches these filters" body="No files are left after the current scope and filters.">
+          {widen}
+        </EmptyCard>
+      );
+    case EmptyReason.NoComponents:
+      return (
+        <EmptyCard icon="∅" title="Nothing matches these filters" body="No components are left after the current scope and filters.">
+          {widen}
+        </EmptyCard>
+      );
+    case EmptyReason.NarrativePending:
+      return (
+        <EmptyCard
+          icon={<span className="spinner" />}
+          title="Claude is explaining the PR…"
+          body="The architecture view appears once Claude has explained the PR. The Code, Package and Module views are ready now."
+        >
+          {openCode}
+        </EmptyCard>
+      );
+    case EmptyReason.NoNarrative:
+      return (
+        <EmptyCard icon="◈" title="No architecture view yet" body="The architecture view appears once Claude has explained the PR. The Code, Package and Module views work without it.">
+          {openCode}
+        </EmptyCard>
+      );
+  }
 }

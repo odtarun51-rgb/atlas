@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FlowStep, NarrativeFlow } from "@shared/narrative";
+import type { Delta } from "@shared/types";
 import { useWorkspace } from "../lib/WorkspaceContext";
-import { deltaColors } from "./Canvas";
 import { Inspector } from "./Inspector";
 
 interface Props {
@@ -9,15 +9,21 @@ interface Props {
   stepId: string | null;
   onFlowChange: (flowId: string) => void;
   onStepChange: (stepId: string | null) => void;
+  onOpenCode: () => void;
 }
 
-const columnWidth = 210;
-const headerHeight = 74;
-const rowHeight = 58;
-const leftGutter = 56;
+type PayloadChange = NonNullable<FlowStep["payload"]>["fields"][number]["change"];
+
+const deltas: Delta[] = ["added", "modified", "removed", "unchanged"];
+// A changed field reads in the modified colour, like a modified function.
+const changePill: Record<PayloadChange, Delta> = { added: "added", removed: "removed", changed: "modified", unchanged: "unchanged" };
+const headerHeight = 86;
+const rowHeight = 52;
+const leftGutter = 52;
+const boxWidth = 156;
 const inspectorWidth = 520;
 
-export function FlowView({ flowId, stepId, onFlowChange, onStepChange }: Props) {
+export function FlowView({ flowId, stepId, onFlowChange, onStepChange, onOpenCode }: Props) {
   const { model, highlightIds, reveal } = useWorkspace();
   const flows = model.narrative?.flows ?? [];
   const flow = flows.find((candidate) => candidate.id === flowId) ?? flows[0];
@@ -52,11 +58,21 @@ export function FlowView({ flowId, stepId, onFlowChange, onStepChange }: Props) 
   }, [playing, playIndex, flow, onStepChange]);
 
   if (!flow) {
+    const pending = model.analysis.narrativeStatus === "pending";
     return (
-      <div className="flow-empty">
-        {model.analysis.narrativeStatus === "pending"
-          ? "Claude is still working out the data flows…"
-          : "No ordered data flow was worth animating for this PR. Try the Code view for the call graph."}
+      <div className="flow-view">
+        <div className="canvas-empty">
+          <div className="empty-card">
+            <div className="empty-icon">{pending ? <span className="spinner" /> : "⇄"}</div>
+            <h3>{pending ? "Claude is working out the data flows…" : "No flow to animate"}</h3>
+            <p>{pending ? "The flows appear once Claude has explained the PR." : "No ordered data flow was worth animating for this PR. Try the Code view for the call graph."}</p>
+            <div className="empty-actions">
+              <button className="btn small primary" onClick={onOpenCode}>
+                Open Code view
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
@@ -67,8 +83,11 @@ export function FlowView({ flowId, stepId, onFlowChange, onStepChange }: Props) 
     <div className="flow-view">
       <div className="flow-tabs">
         {flows.map((candidate) => (
-          <button key={candidate.id} className={`tab ${candidate.id === flow.id ? "active" : ""}`} onClick={() => onFlowChange(candidate.id)}>
+          <button key={candidate.id} className={`flow-tab${candidate.id === flow.id ? " active" : ""}`} onClick={() => onFlowChange(candidate.id)}>
             {candidate.title}
+            <span className="flow-tab-count">
+              {candidate.steps.length} step{candidate.steps.length === 1 ? "" : "s"}
+            </span>
           </button>
         ))}
         <span className="spacer" />
@@ -125,35 +144,47 @@ function SequenceDiagram({
 }) {
   const { model } = useWorkspace();
   const column = useMemo(() => new Map(flow.participants.map((id, index) => [id, index])), [flow]);
-  const width = leftGutter + flow.participants.length * columnWidth;
-  const height = headerHeight + flow.steps.length * rowHeight + 30;
+  const columnWidth = flow.participants.length > 4 ? 214 : 240;
+  const width = leftGutter + flow.participants.length * columnWidth + 24;
+  const height = headerHeight + flow.steps.length * rowHeight + 24;
   const x = (participant: string) => leftGutter + (column.get(participant) ?? 0) * columnWidth + columnWidth / 2;
+  const isLit = (step: FlowStep) => step.id === activeStepId || highlight.has(step.id);
 
   return (
     <svg className="sequence" width={width} height={height}>
       <defs>
-        {Object.entries(deltaColors).map(([delta, color]) => (
-          <marker key={delta} id={`arrow-${delta}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M0,0 L10,5 L0,10 z" fill={color} />
+        {deltas.map((delta) => (
+          <marker key={delta} id={`seq-arrow-${delta}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0.5 L10,5 L0,9.5 z" className={`seq-fill delta-${delta}`} />
           </marker>
         ))}
       </defs>
+      {flow.steps.map((step, index) => {
+        const y = headerHeight + index * rowHeight;
+        return (
+          <g key={step.id} className={`seq-step${isLit(step) ? " lit" : ""}`} onClick={() => onStep(step.id)}>
+            <rect x={0} y={y} width={width} height={rowHeight} className="seq-hit" />
+            {isLit(step) && <rect x={0} y={y} width={3} height={rowHeight} className="seq-bar" />}
+          </g>
+        );
+      })}
       {flow.participants.map((id) => {
         const component = model.components.get(id);
         const cx = x(id);
-        const color = deltaColors[component?.delta ?? "unchanged"];
+        const delta = component?.delta ?? "unchanged";
         return (
           <g key={id}>
-            <line x1={cx} x2={cx} y1={headerHeight - 8} y2={height - 10} className="lifeline" />
+            <line x1={cx} x2={cx} y1={66} y2={height - 8} className="lifeline" />
             <g className="participant-box" onClick={() => onParticipant(id)}>
-              <title>Show this file's changes</title>
-              <rect x={cx - 92} y={8} width={184} height={50} rx={8} className="participant" style={{ stroke: color }} />
-              <text x={cx} y={30} textAnchor="middle" className="participant-label">
-                {truncate(component?.label ?? id, 24)}
+              <title>Show this component's changes</title>
+              <rect x={cx - boxWidth / 2} y={12} width={boxWidth} height={52} rx={10} className="participant" />
+              <line x1={cx - boxWidth / 2 + 12} x2={cx + boxWidth / 2 - 12} y1={13.5} y2={13.5} className={`participant-tab seq-stroke delta-${delta}`} />
+              <text x={cx} y={37} textAnchor="middle" className="participant-label">
+                {truncate(component?.label ?? id, 22)}
               </text>
-              <text x={cx} y={47} textAnchor="middle" className="participant-kind">
+              <text x={cx} y={53} textAnchor="middle" className="participant-kind">
                 {component?.kind ?? ""}
-                {component && component.delta !== "unchanged" ? ` · ${component.delta}` : ""}
+                {delta !== "unchanged" ? ` · ${delta}` : ""}
               </text>
             </g>
           </g>
@@ -163,25 +194,37 @@ function SequenceDiagram({
         const y = headerHeight + index * rowHeight + rowHeight / 2;
         const x1 = x(step.from);
         const x2 = x(step.to);
-        const color = deltaColors[step.delta];
-        const selected = step.id === activeStepId;
-        const lit = selected || highlight.has(step.id);
+        const lit = isLit(step);
         const dashed = step.kind === "async" || step.kind === "return";
-        const path = step.kind === "self" ? `M${x1},${y - 8} h46 v20 h-44` : `M${x1},${y} L${x2 + (x2 > x1 ? -4 : 4)},${y}`;
+        const path = step.kind === "self" ? `M${x1},${y - 8} h44 v18 h-40` : `M${x1},${y} L${x2 + (x2 > x1 ? -5 : 5)},${y}`;
         return (
-          <g key={step.id} className={`seq-step ${lit ? "lit" : ""}`} onClick={() => onStep(step.id)}>
-            <rect x={0} y={y - rowHeight / 2} width={width} height={rowHeight} className="seq-hit" />
-            <circle cx={22} cy={y} r={11} className="step-number" style={{ stroke: color }} />
-            <text x={22} y={y + 4} textAnchor="middle" className="step-number-text">
+          <g key={step.id} className={`seq-step${lit ? " lit" : ""}`} pointerEvents="none">
+            <circle cx={26} cy={y} r={11} className={`step-number seq-stroke delta-${step.delta}`} />
+            <text x={26} y={y + 4} textAnchor="middle" className="step-number-text">
               {index + 1}
             </text>
-            <path d={path} fill="none" stroke={color} strokeWidth={lit ? 2.6 : 1.6} strokeDasharray={dashed ? "6 4" : undefined} markerEnd={`url(#arrow-${step.delta})`} />
-            <text x={step.kind === "self" ? x1 + 54 : (x1 + x2) / 2} y={y - 9} textAnchor={step.kind === "self" ? "start" : "middle"} className="seq-label">
+            <path
+              d={path}
+              className={`seq-arrow seq-stroke delta-${step.delta}`}
+              strokeWidth={lit ? 2.6 : 1.6}
+              strokeDasharray={dashed ? "6 4" : undefined}
+              markerEnd={`url(#seq-arrow-${step.delta})`}
+            />
+            <text
+              x={step.kind === "self" ? x1 + 54 : (x1 + x2) / 2}
+              y={step.kind === "self" ? y + 4 : y - 9}
+              textAnchor={step.kind === "self" ? "start" : "middle"}
+              className="seq-label"
+            >
               {truncate(step.label, 40)}
-              {step.payload ? " ⧉" : ""}
+              {step.payload && (
+                <tspan className="seq-payload" dx={6}>
+                  {"{ } payload"}
+                </tspan>
+              )}
             </text>
             {animateStepId === step.id && (
-              <circle r={6} className="seq-dot" style={{ fill: color }}>
+              <circle r={6} className={`seq-dot seq-fill delta-${step.delta}`}>
                 <animateMotion dur="0.9s" path={path} fill="freeze" />
               </circle>
             )}
@@ -199,15 +242,20 @@ function PayloadPanel({ flow, step, onReveal }: { flow: NarrativeFlow; step: Flo
   const payload = step.payload;
   return (
     <aside className="payload">
-      <div className="section-label">Step {flow.steps.indexOf(step) + 1}</div>
+      <div className="section-label">
+        Step {flow.steps.indexOf(step) + 1} of {flow.steps.length}
+      </div>
       <h3>{step.label}</h3>
-      <div className="muted small">
-        {from} → {to} · {step.kind} · <span className={`delta-text delta-${step.delta}`}>{step.delta}</span>
+      <div className="payload-route">
+        {from} → {to} · {step.kind}
+        {step.delta !== "unchanged" && <span className={`pill delta-${step.delta}`}>{step.delta}</span>}
       </div>
       {step.symbolId && (
-        <button className="btn ghost small" onClick={() => onReveal(step.symbolId!)}>
-          Open {model.symbols.get(step.symbolId)?.name ?? "function"} in code
-        </button>
+        <div>
+          <button className="btn small" onClick={() => onReveal(step.symbolId!)}>
+            Open {model.symbols.get(step.symbolId)?.name ?? "function"} in code
+          </button>
+        </div>
       )}
       {payload ? (
         <>
@@ -243,8 +291,8 @@ function PayloadSide({
           {fields.map((field) => (
             <li key={`${field.side}:${field.path}`} className={`field-${field.change}`}>
               <code>{field.path}</code>
-              <span className="muted">{field.type}</span>
-              {field.change !== "unchanged" && <span className={`badge field-${field.change}`}>{field.change}</span>}
+              <span className="field-type">{field.type}</span>
+              {field.change !== "unchanged" ? <span className={`pill delta-${changePill[field.change]}`}>{field.change}</span> : <span />}
               {field.note && <div className="field-note">{field.note}</div>}
             </li>
           ))}

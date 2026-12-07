@@ -17,7 +17,7 @@ export class LegendFilter {
   hide(spec: GraphSpec): HiddenElements {
     if (this.off.size === 0) return { nodes: new Set(), edges: new Set() };
     const neighbours = new Set(spec.nodes.filter((node) => node.neighbour).map((node) => node.id));
-    const edges = new Set(spec.edges.filter((edge) => this.kindsOf(edge, neighbours).some((kind) => this.off.has(kind))).map((edge) => edge.id));
+    const edges = new Set(spec.edges.filter((edge) => LegendFilter.kindsOf(edge, neighbours).some((kind) => this.off.has(kind))).map((edge) => edge.id));
 
     const total = new Map<string, number>();
     const hiddenCount = new Map<string, number>();
@@ -45,7 +45,15 @@ export class LegendFilter {
     return { nodes, edges };
   }
 
-  private kindsOf(edge: SpecEdge, neighbours: Set<string>): LegendKind[] {
+  /** How many lines in the view each legend entry stands for; a line to code outside the PR counts under both its kinds. */
+  static count(spec: GraphSpec): Record<LegendKind, number> {
+    const counts: Record<LegendKind, number> = { added: 0, modified: 0, removed: 0, unchanged: 0, neighbour: 0 };
+    const neighbours = new Set(spec.nodes.filter((node) => node.neighbour).map((node) => node.id));
+    for (const edge of spec.edges) for (const kind of LegendFilter.kindsOf(edge, neighbours)) counts[kind] += 1;
+    return counts;
+  }
+
+  private static kindsOf(edge: SpecEdge, neighbours: Set<string>): LegendKind[] {
     const kinds: LegendKind[] = [];
     // A dangling line is drawn red and dashed, like a removed one.
     if (edge.dangling) kinds.push("removed");

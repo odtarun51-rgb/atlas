@@ -1,7 +1,8 @@
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import type { Delta } from "@shared/types";
-import type { SpecNode } from "../graph/GraphBuilder";
+import type { ChangeCounts, FileChip, SpecNode } from "../graph/GraphBuilder";
 import { useWorkspace } from "../lib/WorkspaceContext";
+import { AttentionFlag, type AttentionItem } from "./Panels";
 
 export interface NodeState {
   spec: SpecNode;
@@ -9,8 +10,14 @@ export interface NodeState {
   dimmed: boolean;
   highlighted: boolean;
   viewed: boolean;
+  /** Viewed, then a newer commit changed its code. */
+  stale: boolean;
+  attention: AttentionItem[];
   /** Function rows inside this card that are selected (Module view). */
   selectedChips: string[];
+  viewedChips: string[];
+  /** Review items in a file card's file that are viewed, of how many (Module view). */
+  progress: { done: number; total: number } | null;
   [key: string]: unknown;
 }
 
@@ -34,6 +41,8 @@ const kindIcon: Record<string, string> = {
   other: "•",
 };
 
+const changeKinds: (keyof ChangeCounts)[] = ["added", "modified", "removed"];
+
 function classes(data: NodeState, base: string): string {
   return [
     base,
@@ -48,16 +57,42 @@ function classes(data: NodeState, base: string): string {
     .join(" ");
 }
 
-function DeltaBadge({ delta, neighbour }: { delta: Delta; neighbour?: boolean }) {
-  if (neighbour) return <span className="badge neighbour">outside PR</span>;
+function DeltaPill({ delta, neighbour }: { delta: Delta; neighbour?: boolean }) {
+  if (neighbour) return <span className="pill neighbour">outside PR</span>;
   if (delta === "unchanged") return null;
-  return <span className={`badge delta-${delta}`}>{delta}</span>;
+  return (
+    <span className={`pill delta-${delta}`}>
+      <span className="pill-dot" />
+      {delta}
+    </span>
+  );
+}
+
+/** A function's one status: outside the PR, its kind when unchanged, or how it changed (format-only and moved read apart from real edits). */
+function StatusPill({ spec }: { spec: SpecNode }) {
+  if (spec.neighbour) return <DeltaPill delta={spec.delta} neighbour />;
+  if (spec.delta === "unchanged") return <span className="card-kind">{spec.sublabel}</span>;
+  if (spec.formattingOnly) {
+    return (
+      <span className="pill delta-unchanged" title="Only whitespace or formatting changed">
+        ≡ format only
+      </span>
+    );
+  }
+  if (spec.movedFrom) {
+    return (
+      <span className="pill delta-unchanged" title={`Moved from ${spec.movedFrom}`}>
+        ↪ moved
+      </span>
+    );
+  }
+  return <DeltaPill delta={spec.delta} />;
 }
 
 function LineCounts({ additions, deletions }: { additions: number; deletions: number }) {
   if (!additions && !deletions) return null;
   return (
-    <span className="line-counts">
+    <span className="card-counts">
       {additions > 0 && <span className="plus">+{additions}</span>}
       {deletions > 0 && <span className="minus">−{deletions}</span>}
     </span>
@@ -69,37 +104,49 @@ function Handles() {
     <>
       <Handle type="target" position={Position.Left} className="handle" isConnectable={false} />
       <Handle type="source" position={Position.Right} className="handle" isConnectable={false} />
-      <Handle type="source" position={Position.Bottom} id="down" className="handle" isConnectable={false} />
-      <Handle type="target" position={Position.Top} id="from-above" className="handle" isConnectable={false} />
-      <Handle type="source" position={Position.Top} id="up" className="handle" isConnectable={false} />
-      <Handle type="target" position={Position.Bottom} id="from-below" className="handle" isConnectable={false} />
     </>
+  );
+}
+
+function ViewedMark() {
+  return (
+    <span className="viewed-mark" title="Viewed">
+      ✓
+    </span>
   );
 }
 
 export function SymbolNode({ data }: NodeProps<AtlasNode>) {
   const { spec } = data;
   return (
-    <div className={classes(data, "node symbol-node")}>
+    <div className={classes(data, "card sym-card")}>
       <Handles />
-      <div className="node-head">
-        <span className="kind-icon">{kindIcon[spec.sublabel] ?? "ƒ"}</span>
-        <span className="node-title" title={spec.id}>
+      <div className="card-row">
+        <span className="card-glyph">{kindIcon[spec.sublabel] ?? "ƒ"}</span>
+        <span className="card-name" title={spec.id}>
           {spec.label}
         </span>
-        {data.viewed && <span className="viewed-check">✓</span>}
+        <span className="card-badges">
+          <AttentionFlag items={data.attention} />
+          {data.viewed && <ViewedMark />}
+        </span>
       </div>
-      <div className="node-meta">
-        <span className="kind-label">{spec.sublabel}</span>
-        <DeltaBadge delta={spec.delta} neighbour={spec.neighbour} />
+      <div className="card-row card-meta">
+        <StatusPill spec={spec} />
+        {data.stale && (
+          <span className="pill changed" title="You viewed this, then its code changed">
+            changed since viewed
+          </span>
+        )}
         <LineCounts additions={spec.additions} deletions={spec.deletions} />
       </div>
       {spec.codeLines.length > 0 && (
         // `nowheel` lets two-finger scroll move the code instead of panning the canvas.
-        <pre className="node-code nowheel">
+        <pre className="card-code nowheel">
           {spec.codeLines.map((line, index) => (
             <div key={index} className={`code-line ${line.kind}`}>
-              {line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "} {line.text}
+              <span className="code-mark">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
+              {line.text}
             </div>
           ))}
         </pre>
@@ -110,37 +157,70 @@ export function SymbolNode({ data }: NodeProps<AtlasNode>) {
 
 export function GroupNode({ data }: NodeProps<AtlasNode>) {
   const { spec } = data;
-  const icon = spec.kind === "file-group" ? "▤" : spec.kind === "class-group" ? "◇" : "";
+  if (spec.kind === "lane") {
+    return (
+      <div className="lane-frame">
+        <Handles />
+        <div className="lane-title">{spec.label}</div>
+        <div className="lane-sub">{spec.sublabel}</div>
+      </div>
+    );
+  }
+  const file = spec.kind === "file-group";
   return (
-    <div className={classes(data, `node group-node ${spec.kind}`)}>
+    <div className={classes(data, `frame ${file ? "file-frame" : "class-frame"}`)}>
       <Handles />
-      <div className="group-head">
-        {icon && <span className="kind-icon">{icon}</span>}
-        <span className="group-title">{spec.label}</span>
-        <span className="group-sub">{spec.kind === "file-group" ? spec.sublabel : spec.kind === "lane" ? spec.sublabel : "class"}</span>
-        <DeltaBadge delta={spec.kind === "lane" ? "unchanged" : spec.delta} neighbour={spec.neighbour} />
-        <LineCounts additions={spec.additions} deletions={spec.deletions} />
+      <div className="frame-head">
+        <span className="frame-icon">{file ? "▤" : "◇"}</span>
+        <span className="frame-name">{spec.label}</span>
+        <span className="frame-path">{file ? `${spec.sublabel}/` : "class"}</span>
+        <span className="frame-right">
+          <DeltaPill delta={spec.delta} neighbour={spec.neighbour} />
+          <LineCounts additions={spec.additions} deletions={spec.deletions} />
+        </span>
       </div>
     </div>
   );
 }
 
-function ChipList({ spec, selected = [] }: { spec: SpecNode; selected?: string[] }) {
-  const { reveal } = useWorkspace();
-  if (spec.chips.length === 0) return null;
+/** The class a method belongs to is greyed, so the method name stands out. */
+function ChipName({ label }: { label: string }) {
+  const dot = label.lastIndexOf(".");
+  if (dot < 0) return <>{label}</>;
   return (
-    <div className="chips">
-      {spec.chips.map((chip) => (
+    <>
+      <span className="muted">{label.slice(0, dot + 1)}</span>
+      {label.slice(dot + 1)}
+    </>
+  );
+}
+
+function ChipList({ chips, selected, viewed }: { chips: FileChip[]; selected: string[]; viewed: string[] }) {
+  const { reveal } = useWorkspace();
+  if (chips.length === 0) return null;
+  return (
+    <div className="card-rows">
+      {chips.map((chip) => (
         <button
           key={chip.id}
-          className={`chip delta-${chip.delta}${selected.includes(chip.id) ? " is-selected" : ""}`}
+          className={`card-fn delta-${chip.delta}${selected.includes(chip.id) ? " is-selected" : ""}${viewed.includes(chip.id) ? " is-viewed" : ""}`}
+          title={chip.label}
           onClick={(event) => {
             event.stopPropagation();
             reveal(chip.id);
           }}
         >
-          <span className="chip-dot" />
-          {chip.label}
+          <span className="fn-dot" />
+          <span className="fn-name">
+            <ChipName label={chip.label} />
+          </span>
+          {viewed.includes(chip.id) ? (
+            <span className="fn-viewed">✓</span>
+          ) : chip.formattingOnly ? (
+            <span className="fn-note">format</span>
+          ) : chip.moved ? (
+            <span className="fn-note">moved</span>
+          ) : null}
         </button>
       ))}
     </div>
@@ -148,38 +228,74 @@ function ChipList({ spec, selected = [] }: { spec: SpecNode; selected?: string[]
 }
 
 export function FileNode({ data }: NodeProps<AtlasNode>) {
-  const { spec } = data;
+  const { spec, progress } = data;
   return (
-    <div className={classes(data, "node file-node")}>
+    <div className={classes(data, "card file-card")}>
       <Handles />
-      <div className="node-head">
-        <span className="kind-icon">▤</span>
-        <span className="node-title">{spec.label}</span>
+      <div className="card-row">
+        <span className="card-glyph">{spec.markdown ? "¶" : "▤"}</span>
+        <span className="card-name plain">{spec.label}</span>
+        <span className="card-badges">
+          <AttentionFlag items={data.attention} />
+          <DeltaPill delta={spec.delta} neighbour={spec.neighbour} />
+        </span>
       </div>
-      <div className="node-meta">
-        <span className="kind-label path">{spec.sublabel}</span>
-        <DeltaBadge delta={spec.delta} neighbour={spec.neighbour} />
+      <div className="card-row">
+        <span className="card-sub">{spec.sublabel}</span>
         <LineCounts additions={spec.additions} deletions={spec.deletions} />
       </div>
-      <ChipList spec={spec} selected={data.selectedChips} />
+      {spec.markdown && <div className="card-foot">Markdown · click to read the rendered file</div>}
+      <ChipList chips={spec.chips} selected={data.selectedChips} viewed={data.viewedChips} />
+      {progress && progress.total > 0 && (
+        <div className="card-foot">
+          <span>
+            {progress.done}/{progress.total} viewed
+          </span>
+          <span className="card-bar">
+            <span style={{ width: `${(progress.done / progress.total) * 100}%` }} />
+          </span>
+        </div>
+      )}
     </div>
   );
 }
 
 export function DirNode({ data }: NodeProps<AtlasNode>) {
   const { spec } = data;
+  const counts = spec.changeCounts;
+  const present = changeKinds.filter((kind) => counts[kind] > 0);
   return (
-    <div className={classes(data, "node dir-node")}>
+    <div className={classes(data, "card dir-card")}>
       <Handles />
-      <div className="node-head">
-        <span className="kind-icon">▢</span>
-        <span className="node-title">{spec.label}/</span>
+      <div className="card-row">
+        <span className="card-glyph">▢</span>
+        <span className="card-name plain">{spec.label}/</span>
+        <span className="card-badges">
+          <DeltaPill delta={spec.delta} neighbour={spec.neighbour} />
+        </span>
       </div>
-      <div className="node-meta">
-        <span className="kind-label">{spec.sublabel}</span>
-        <DeltaBadge delta={spec.delta} neighbour={spec.neighbour} />
+      <div className="card-row">
+        <span className="card-sub">{spec.sublabel}</span>
         <LineCounts additions={spec.additions} deletions={spec.deletions} />
       </div>
+      {present.length > 0 ? (
+        <>
+          <div className="mix-bar">
+            {present.map((kind) => (
+              <i key={kind} className={`delta-${kind}`} style={{ flexGrow: counts[kind] }} />
+            ))}
+          </div>
+          <div className="mix-legend">
+            {present.map((kind) => (
+              <span key={kind}>
+                <b className={`delta-text delta-${kind}`}>{counts[kind]}</b> {kind}
+              </span>
+            ))}
+          </div>
+        </>
+      ) : (
+        <div className="mix-legend">No changed functions</div>
+      )}
     </div>
   );
 }
@@ -187,17 +303,17 @@ export function DirNode({ data }: NodeProps<AtlasNode>) {
 export function ComponentNode({ data }: NodeProps<AtlasNode>) {
   const { spec } = data;
   return (
-    <div className={classes(data, "node component-node")}>
+    <div className={classes(data, "card comp-card")}>
       <Handles />
-      <div className="node-head">
-        <span className="kind-icon">{kindIcon[spec.sublabel] ?? "•"}</span>
-        <span className="node-title">{spec.label}</span>
+      <div className="card-row">
+        <span className="card-glyph">{kindIcon[spec.sublabel] ?? "•"}</span>
+        <span className="card-name plain">{spec.label}</span>
       </div>
-      <div className="node-meta">
-        <span className="kind-label">{spec.sublabel}</span>
-        <DeltaBadge delta={spec.delta} />
+      <div className="card-row card-meta">
+        <span className="card-kind">{spec.sublabel}</span>
+        <DeltaPill delta={spec.delta} />
       </div>
-      <ChipList spec={spec} selected={data.selectedChips} />
+      <ChipList chips={spec.chips} selected={data.selectedChips} viewed={data.viewedChips} />
     </div>
   );
 }
