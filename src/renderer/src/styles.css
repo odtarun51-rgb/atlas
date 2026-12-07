@@ -2156,3 +2156,7 @@ body.resizing * {
   box-shadow: var(--shadow);
   font-size: 13px;
 }
+.node-peek {
+  pointer-events: none;
+  transition: none;
+}

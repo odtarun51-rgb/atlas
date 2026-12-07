@@ -92,8 +92,6 @@ function useBesideEdge(edgeEnds: [string, string], box: React.RefObject<HTMLDivE
 }
 
 export function EdgePeek({ nodeId, edgeEnds, direction, position }: Props) {
-  const { model } = useWorkspace();
-  const entity = model.resolve(nodeId.startsWith("file:") ? nodeId.slice(5) : nodeId);
   const box = useRef<HTMLDivElement>(null);
   const placement = useBesideEdge(edgeEnds, box);
 
@@ -109,20 +107,53 @@ export function EdgePeek({ nodeId, edgeEnds, direction, position }: Props) {
         </span>
         <span className="muted tiny">Enter to go · ⌘{direction === "out" ? "→" : "←"} next · Esc</span>
       </div>
-      {entity?.kind === "symbol" && <SymbolPeek symbol={entity.symbol} />}
-      {entity?.kind === "file" && <FilePeek path={entity.path} />}
-      {entity?.kind === "component" && (
-        <>
-          <div className="peek-title">{entity.component.label}</div>
-          <div className="muted small">
-            {entity.component.kind} · {entity.component.delta}
-          </div>
-          <p className="peek-summary">{entity.component.summary.split("\n")[0]}</p>
-        </>
-      )}
-      {!entity && <div className="peek-title">{nodeId.replace(/^dir:/, "")}/</div>}
+      <EntityPeek nodeId={nodeId} />
     </div>
   );
+}
+
+interface NodePeekProps {
+  nodeId: string;
+  /** Cursor position inside the canvas, and the canvas size, to keep the box on screen. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const cursorOffset = 16;
+
+/** Shown after resting the pointer on a card: the same preview ⌘→ gives, opened beside the cursor. */
+export function NodePeek({ nodeId, x, y, width, height }: NodePeekProps) {
+  const place = {
+    ...(x < width / 2 ? { left: x + cursorOffset } : { right: width - x + cursorOffset }),
+    ...(y < height / 2 ? { top: y + cursorOffset } : { bottom: height - y + cursorOffset }),
+  };
+  return (
+    <div className="edge-peek node-peek" style={place}>
+      <EntityPeek nodeId={nodeId} />
+    </div>
+  );
+}
+
+function EntityPeek({ nodeId }: { nodeId: string }) {
+  const { model } = useWorkspace();
+  const entity = model.resolve(nodeId.startsWith("file:") ? nodeId.slice(5) : nodeId);
+  if (entity?.kind === "symbol") return <SymbolPeek symbol={entity.symbol} />;
+  if (entity?.kind === "file") return <FilePeek path={entity.path} />;
+  if (entity?.kind === "component") {
+    return (
+      <>
+        <div className="peek-title">{entity.component.label}</div>
+        <div className="muted small">
+          {entity.component.kind} · {entity.component.delta}
+        </div>
+        <p className="peek-summary">{entity.component.summary.split("\n")[0]}</p>
+      </>
+    );
+  }
+  if (!entity) return <div className="peek-title">{nodeId.replace(/^dir:/, "")}/</div>;
+  return null;
 }
 
 function SymbolPeek({ symbol }: { symbol: CodeSymbol }) {

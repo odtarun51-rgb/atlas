@@ -12,10 +12,11 @@ import {
 import { toPng } from "html-to-image";
 import type { Delta } from "@shared/types";
 import { ElkLayouter, type PositionedNode } from "../graph/ElkLayouter";
-import type { GraphSpec } from "../graph/GraphBuilder";
+import type { GraphSpec, SpecNodeKind } from "../graph/GraphBuilder";
 import { LegendFilter, type LegendKind } from "../graph/LegendFilter";
 import { useWorkspace } from "../lib/WorkspaceContext";
 import { CallPeek } from "./CallPeek";
+import { NodePeek } from "./EdgePeek";
 import { nodeTypeFor, nodeTypes, type AtlasNode } from "./Nodes";
 
 export interface FocusRequest {
@@ -71,6 +72,9 @@ export const deltaColors: Record<Delta, string> = {
 
 const layouter = new ElkLayouter();
 
+const nodePeekDelayMs = 2000;
+const kindsWithoutPeek: ReadonlySet<SpecNodeKind> = new Set(["lane", "dir"]);
+
 const legendItems: { kind: LegendKind; label: string }[] = [
   { kind: "added", label: "added" },
   { kind: "modified", label: "modified" },
@@ -110,6 +114,27 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
     setHoveredEdge({ id: edge.id, x: event.clientX - box.left, y: event.clientY - box.top });
   };
   const peekCallIds = commandHeld && hoveredEdge ? (spec.edges.find((edge) => edge.id === hoveredEdge.id)?.callIds ?? []) : [];
+
+  const [peekedNode, setPeekedNode] = useState<{ id: string; x: number; y: number } | null>(null);
+  const peekTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointer = useRef({ x: 0, y: 0 });
+  const stopNodePeek = useCallback(() => {
+    if (peekTimer.current) clearTimeout(peekTimer.current);
+    peekTimer.current = null;
+    setPeekedNode(null);
+  }, []);
+  // A re-drawn diagram can drop the card under the pointer without a mouse-leave.
+  useEffect(() => stopNodePeek, [spec, stopNodePeek]);
+  const trackPointer = (event: React.MouseEvent) => {
+    const box = canvasRef.current?.getBoundingClientRect();
+    if (box) pointer.current = { x: event.clientX - box.left, y: event.clientY - box.top };
+  };
+  const startNodePeek = (event: React.MouseEvent, node: AtlasNode) => {
+    stopNodePeek();
+    if (kindsWithoutPeek.has(node.data.spec.kind)) return;
+    trackPointer(event);
+    peekTimer.current = setTimeout(() => setPeekedNode({ id: node.id, ...pointer.current }), nodePeekDelayMs);
+  };
 
   const toggleLegend = (kind: LegendKind) =>
     setLegendOff((current) => {
@@ -361,9 +386,16 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
         zoomOnPinch
         onlyRenderVisibleElements
         proOptions={{ hideAttribution: true }}
-        onNodeClick={(event, node) => node.data.spec.kind !== "lane" && onSelect(node.id, event.shiftKey || event.metaKey)}
+        onNodeClick={(event, node) => {
+          stopNodePeek();
+          if (node.data.spec.kind !== "lane") onSelect(node.id, event.shiftKey || event.metaKey);
+        }}
         onNodeDoubleClick={(_event, node) => onIsolate(node.id)}
         onPaneClick={onClear}
+        onNodeMouseEnter={startNodePeek}
+        onNodeMouseMove={trackPointer}
+        onNodeMouseLeave={stopNodePeek}
+        onMoveStart={stopNodePeek}
         onEdgeMouseEnter={trackEdge}
         onEdgeMouseMove={trackEdge}
         onEdgeMouseLeave={() => setHoveredEdge(null)}
@@ -402,6 +434,15 @@ export function Canvas({ spec, focus, exportName, onSelect, onIsolate, onClear, 
           callIds={peekCallIds}
           x={hoveredEdge.x}
           y={hoveredEdge.y}
+          width={canvasRef.current?.clientWidth ?? 0}
+          height={canvasRef.current?.clientHeight ?? 0}
+        />
+      )}
+      {peekedNode && !edgeCursor && (
+        <NodePeek
+          nodeId={peekedNode.id}
+          x={peekedNode.x}
+          y={peekedNode.y}
           width={canvasRef.current?.clientWidth ?? 0}
           height={canvasRef.current?.clientHeight ?? 0}
         />
