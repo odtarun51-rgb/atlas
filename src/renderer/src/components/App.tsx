@@ -24,7 +24,6 @@ export function App() {
     const offAnalysis = window.atlas.onAnalysisUpdated((updated) =>
       setAnalysis((current) => (current && current.key === updated.key && current.pr.headSha === updated.pr.headSha ? updated : current)),
     );
-    void window.atlas.getAppUpdate().then((update) => update && setAppUpdate(update));
     const offAppUpdate = window.atlas.onAppUpdateAvailable(setAppUpdate);
     return () => {
       offProgress();
@@ -32,6 +31,11 @@ export function App() {
       offAppUpdate();
     };
   }, []);
+
+  useEffect(() => {
+    if (screen.name !== "home") return;
+    void window.atlas.getAppUpdate().then((update) => update && setAppUpdate(update));
+  }, [screen.name]);
 
   useEffect(() => {
     if (!settings) return;
