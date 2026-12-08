@@ -20,7 +20,7 @@ import {
   type RequestedPr,
   type ReviewCommentState,
 } from "@shared/types";
-import type { CommandRunner } from "./CommandRunner";
+import { CommandError, type CommandRunner } from "./CommandRunner";
 
 interface GhReviewThread {
   id: string;
@@ -125,31 +125,27 @@ export class GitHubPrClient {
     return { owner: match[1], repo: match[2].replace(/\.git$/, ""), number: Number(match[3]) };
   }
 
+  private static readonly metaFields = [
+    "number",
+    "title",
+    "body",
+    "url",
+    "state",
+    "isDraft",
+    "author",
+    "baseRefName",
+    "headRefName",
+    "baseRefOid",
+    "headRefOid",
+    "additions",
+    "deletions",
+    "changedFiles",
+    "createdAt",
+    "updatedAt",
+  ];
+
   async fetchMeta(ref: PrRef): Promise<PrMetaWithoutMergeBase> {
-    const fields = [
-      "number",
-      "title",
-      "body",
-      "url",
-      "state",
-      "isDraft",
-      "author",
-      "baseRefName",
-      "headRefName",
-      "baseRefOid",
-      "headRefOid",
-      "additions",
-      "deletions",
-      "changedFiles",
-      "createdAt",
-      "updatedAt",
-    ];
-    const { stdout } = await this.runner.run(
-      "gh",
-      ["pr", "view", String(ref.number), "--repo", `${ref.owner}/${ref.repo}`, "--json", fields.join(",")],
-      { timeoutMs: 60_000 },
-    );
-    const view = JSON.parse(stdout) as GhPrView;
+    const view = await this.fetchPrView(ref);
     return {
       ...ref,
       url: view.url,
@@ -168,6 +164,32 @@ export class GitHubPrClient {
       createdAt: view.createdAt,
       updatedAt: view.updatedAt,
     };
+  }
+
+  private async fetchPrView(ref: PrRef): Promise<GhPrView> {
+    const fields = GitHubPrClient.metaFields;
+    try {
+      const { stdout } = await this.runner.run(
+        "gh",
+        ["pr", "view", String(ref.number), "--repo", `${ref.owner}/${ref.repo}`, "--json", fields.join(",")],
+        { timeoutMs: 60_000 },
+      );
+      return JSON.parse(stdout) as GhPrView;
+    } catch (error) {
+      // Older gh versions reject newer --json fields such as baseRefOid; GraphQL has them all.
+      if (!(error instanceof CommandError && error.stderr.includes("Unknown JSON field"))) throw error;
+      console.warn("gh is too old for every PR field, fetching them through GraphQL:", error.stderr.split("\n")[0]);
+    }
+    const selection = fields.map((field) => (field === "author" ? "author { login }" : field)).join(" ");
+    const query = `query($owner: String!, $repo: String!, $number: Int!) {
+      repository(owner: $owner, name: $repo) { pullRequest(number: $number) { ${selection} } }
+    }`;
+    const { stdout } = await this.runner.run(
+      "gh",
+      ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${ref.owner}`, "-f", `repo=${ref.repo}`, "-F", `number=${ref.number}`],
+      { timeoutMs: 60_000 },
+    );
+    return (JSON.parse(stdout) as { data: { repository: { pullRequest: GhPrView } } }).data.repository.pullRequest;
   }
 
   /** New commits since `knownHeadSha`, or a force-push when that commit left the branch history. */
