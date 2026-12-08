@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  CLAUDE_CLI_MISSING,
   PrState,
   ReviewerStatus,
   type NarrativeStatus,
+  type AiProviderId,
   type PrLiveStatus,
   type PrReviewer,
   type ProgressEvent,
@@ -18,6 +20,7 @@ interface Props {
   loadingUrl: string | null;
   progress: ProgressEvent[];
   error: string | null;
+  aiProvider: AiProviderId;
   onOpen: (url: string) => void;
   onOpenSettings: () => void;
 }
@@ -101,7 +104,7 @@ function reviewedCount(pr: HomePr): number {
   return Math.min(pr.reviewed, pr.summary?.reviewTotal ?? 0);
 }
 
-export function Home({ loadingUrl, progress, error, onOpen, onOpenSettings }: Props) {
+export function Home({ loadingUrl, progress, error, aiProvider, onOpen, onOpenSettings }: Props) {
   const [url, setUrl] = useState("");
   const [recent, setRecent] = useState<RecentPr[]>([]);
   const [statuses, setStatuses] = useState<RecentPrStatuses | null>(null);
@@ -189,6 +192,15 @@ export function Home({ loadingUrl, progress, error, onOpen, onOpenSettings }: Pr
         {error && <div className="home-error">{error}</div>}
         {missing.length > 0 && <div className="home-error">Atlas needs {missing.join(" and ")} installed.</div>}
         {tools && tools.gh && !tools.ghAuthenticated && <div className="home-error">Run `gh auth login` in a terminal so Atlas can read your PRs.</div>}
+        {aiProvider === "claude-cli" && tools && !tools.claude && (
+          <div className="home-error">
+            {CLAUDE_CLI_MISSING} The map works without it, or{" "}
+            <button className="md-link" onClick={onOpenSettings}>
+              use an Anthropic API key
+            </button>
+            .
+          </div>
+        )}
 
         {loadingUrl && (
           <ol className="home-steps">

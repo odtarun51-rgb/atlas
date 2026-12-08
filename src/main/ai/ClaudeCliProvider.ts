@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CLAUDE_CLI_MISSING } from "@shared/types";
 import type { CommandRunner } from "../services/CommandRunner";
 import type { ClaudeProvider, StructuredRequest, StructuredResult } from "./ClaudeProvider";
 
@@ -15,6 +16,7 @@ export class ClaudeCliProvider implements ClaudeProvider {
   constructor(private readonly runner: CommandRunner) {}
 
   async generate<T>(request: StructuredRequest<T>): Promise<StructuredResult<T>> {
+    if (!this.runner.resolve("claude")) throw new Error(`${CLAUDE_CLI_MISSING} Or switch the AI engine to an Anthropic API key in Settings.`);
     // The CLI's validator doesn't know zod's draft 2020-12 `$schema` tag, and the schema is plain enough without it.
     const { $schema: _draft, ...schema } = z.toJSONSchema(request.schema);
     const jsonSchema = JSON.stringify(schema);
