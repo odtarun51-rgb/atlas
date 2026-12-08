@@ -147,7 +147,7 @@ class AtlasApp {
       return undefined;
     });
     ipcMain.handle(IpcChannels.checkTools, () => this.checkTools());
-    ipcMain.handle(IpcChannels.getAppUpdate, () => this.updater.current());
+    ipcMain.handle(IpcChannels.getAppUpdate, () => this.updater.latest());
     ipcMain.handle(IpcChannels.installAppUpdate, () => this.updater.install());
     this.registerCommentIpc();
   }

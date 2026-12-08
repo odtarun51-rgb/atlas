@@ -44,7 +44,9 @@ export class AppUpdater {
     setInterval(() => void this.check(), AppUpdater.CHECK_INTERVAL_MS);
   }
 
-  current(): AppUpdate | null {
+  /** Checks GitHub again, so a release published while Atlas is open shows up without a restart. */
+  async latest(): Promise<AppUpdate | null> {
+    if (app.isPackaged) await this.check();
     return this.available;
   }
 
