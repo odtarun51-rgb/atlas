@@ -260,6 +260,9 @@ export interface ToolStatus {
   ghAuthenticated: boolean;
 }
 
+export const CLAUDE_CLI_MISSING =
+  "Atlas couldn't find Claude Code on this Mac, so it can't explain PRs or answer questions. Install it with `curl -fsSL https://claude.ai/install.sh | bash`, then run `claude` once in a terminal to sign in.";
+
 export interface ChatTurn {
   question: string;
   answer: string;

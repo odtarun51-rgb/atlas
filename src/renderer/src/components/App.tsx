@@ -113,6 +113,7 @@ export function App() {
           loadingUrl={screen.name === "loading" ? screen.url : null}
           progress={progress}
           error={error}
+          aiProvider={settings.aiProvider}
           onOpen={(url) => void open(url)}
           onOpenSettings={() => setSettingsOpen(true)}
         />

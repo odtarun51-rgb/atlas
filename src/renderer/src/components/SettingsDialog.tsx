@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AiProviderId, Effort, RepoCorrections, Settings, SettingsPatch, ThemePreference, ToolStatus } from "@shared/types";
+import { CLAUDE_CLI_MISSING, type AiProviderId, Effort, RepoCorrections, Settings, SettingsPatch, ThemePreference, ToolStatus } from "@shared/types";
 
 interface Props {
   settings: Settings;
@@ -62,7 +62,7 @@ export function SettingsDialog({ settings, onSave, onClose }: Props) {
               <input className="text-input" type="password" placeholder={settings.hasApiKey ? "•••••••• (leave empty to keep)" : "sk-ant-…"} value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
             </label>
           )}
-          {draft.aiProvider === "claude-cli" && tools && !tools.claude && <div className="home-error">The `claude` CLI wasn't found on this Mac.</div>}
+          {draft.aiProvider === "claude-cli" && tools && !tools.claude && <div className="home-error">{CLAUDE_CLI_MISSING}</div>}
           <div className="field-row">
             <label className="field">
               Model
