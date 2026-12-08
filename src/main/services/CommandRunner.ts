@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 
 export interface RunOptions {
@@ -39,8 +39,11 @@ export class CommandRunner {
     "/bin",
   ];
 
+  private static readonly pathMarker = "__ATLAS_PATH__";
+
   private readonly env: NodeJS.ProcessEnv;
   private readonly searchDirs: string[];
+  private shellPathLoaded = false;
 
   constructor() {
     const pathDirs = (process.env.PATH ?? "").split(":").filter(Boolean);
@@ -55,11 +58,42 @@ export class CommandRunner {
   }
 
   resolve(binary: string): string | null {
+    return this.find(binary) ?? (this.loadShellPath() ? this.find(binary) : null);
+  }
+
+  private find(binary: string): string | null {
     for (const dir of this.searchDirs) {
       const candidate = join(dir, binary);
       if (existsSync(candidate)) return candidate;
     }
     return null;
+  }
+
+  /**
+   * Adds the folders the user's login shell puts on PATH (nvm, Volta, a custom npm prefix), which an app
+   * launched from Finder never reads. Runs at most once, and only when a binary wasn't found.
+   */
+  private loadShellPath(): boolean {
+    if (this.shellPathLoaded) return false;
+    this.shellPathLoaded = true;
+    const shell = process.env.SHELL || userInfo().shell || "/bin/zsh";
+    const marker = CommandRunner.pathMarker;
+    try {
+      // Interactive (-i) so ~/.zshrc runs, where nvm usually lives; the markers skip anything it prints.
+      const output = execFileSync(shell, ["-ilc", `printf '${marker}%s${marker}' "$PATH"`], {
+        encoding: "utf8",
+        timeout: 5_000,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const added = (output.split(marker)[1] ?? "").split(":").filter((dir) => dir && !this.searchDirs.includes(dir));
+      if (added.length === 0) return false;
+      this.searchDirs.push(...added);
+      this.env.PATH = this.searchDirs.join(":");
+      return true;
+    } catch (error) {
+      console.warn("Couldn't read PATH from the login shell:", error instanceof Error ? error.message : String(error));
+      return false;
+    }
   }
 
   require(binary: string): string {
